@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/shield_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#F5121316"
+    android:clickable="true"
+    android:focusable="true"
+    android:gravity="center_horizontal"
+    android:orientation="vertical"
+    android:paddingLeft="28dp"
+    android:paddingTop="68dp"
+    android:paddingRight="28dp"
+    android:paddingBottom="48dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:letterSpacing="0.06"
+        android:text="Settle"
+        android:textColor="#D9F7F6F2"
+        android:textSize="17sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/shield_reason_badge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp"
+        android:background="@drawable/shield_badge_bg"
+        android:paddingLeft="16dp"
+        android:paddingTop="8dp"
+        android:paddingRight="16dp"
+        android:paddingBottom="8dp"
+        android:text="专注进行中"
+        android:textColor="#E6F7F6F2"
+        android:textSize="13sp" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+
+    <TextView
+        android:id="@+id/shield_timer_text"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:fontFeatureSettings="tnum"
+        android:letterSpacing="-0.03"
+        android:text="45:00"
+        android:textColor="#FFF7F6F2"
+        android:textSize="72sp"
+        android:textStyle="normal" />
+
+    <TextView
+        android:id="@+id/shield_subtitle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
+        android:gravity="center"
+        android:text="请在 Settle 倒计时界面内打开白名单学习应用"
+        android:textColor="#B8D0CFC9"
+        android:textSize="14sp" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1.2" />
+
+    <TextView
+        android:id="@+id/shield_return_button"
+        android:layout_width="match_parent"
+        android:layout_height="54dp"
+        android:background="@drawable/shield_button_bg"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:text="返回 Settle 倒计时页"
+        android:textColor="#FF141517"
+        android:textSize="15sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
+        android:text="系统电话及微信/QQ 音视频来电不受影响"
+        android:textColor="#7AD0CFC9"
+        android:textSize="12sp" />
+
+</LinearLayout>

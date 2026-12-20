@@ -43,23 +43,18 @@ object PermissionAndOemHelper {
     }
 
     fun isAccessibilityServiceEnabled(context: Context): Boolean {
+        // 必须确保无障碍服务真实已连接存活（防止覆盖安装或国产 ROM 杀进程后系统开关呈“僵尸已开”状态）
+        if (FocusAccessibilityService.isServiceConnected) return true
+
         val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager ?: return false
         val enabledServices = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
         val expectedComponent = ComponentName(context, FocusAccessibilityService::class.java)
-        if (enabledServices.any { info ->
-                val svcInfo = info.resolveInfo?.serviceInfo ?: return@any false
-                svcInfo.packageName == expectedComponent.packageName &&
-                    svcInfo.name == expectedComponent.className
-            }
-        ) {
-            return true
+        val listedInManager = enabledServices.any { info ->
+            val svcInfo = info.resolveInfo?.serviceInfo ?: return@any false
+            svcInfo.packageName == expectedComponent.packageName &&
+                svcInfo.name == expectedComponent.className
         }
-        val flat = Settings.Secure.getString(
-            context.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ).orEmpty()
-        return flat.contains(expectedComponent.flattenToString(), ignoreCase = true) ||
-            flat.contains(expectedComponent.flattenToShortString(), ignoreCase = true)
+        return listedInManager && FocusAccessibilityService.isServiceConnected
     }
 
     fun isNotificationGranted(context: Context): Boolean {

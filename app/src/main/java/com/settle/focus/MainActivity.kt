@@ -22,6 +22,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.settle.focus.domain.SessionStatus
+import com.settle.focus.service.FocusAccessibilityService
 import com.settle.focus.ui.SettleViewModel
 import com.settle.focus.ui.screens.AppPickerScreen
 import com.settle.focus.ui.screens.FocusCompleteScreen
@@ -37,6 +38,10 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_FROM_UNLOCK_OR_GUARD = "extra_from_unlock_or_guard"
         const val EXTRA_BLOCKED_APP_LABEL = "extra_blocked_app_label"
+
+        @Volatile
+        var isInForeground: Boolean = false
+            private set
     }
 
     private val viewModel: SettleViewModel by viewModels()
@@ -63,8 +68,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        isInForeground = true
+        FocusAccessibilityService.onSettleMainResumed()
         viewModel.refreshPermissions()
         viewModel.syncBlockedBannerFromService()
+    }
+
+    override fun onPause() {
+        isInForeground = false
+        super.onPause()
+        val app = application as? SettleApplication
+        if (app?.sessionManager?.isFocusActive() == true) {
+            FocusAccessibilityService.onFocusScreenPaused()
+        }
     }
 
     private fun configureLockScreenBehavior() {

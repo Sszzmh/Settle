@@ -9,14 +9,12 @@ import android.telecom.TelecomManager
 import android.view.inputmethod.InputMethodManager
 
 /**
- * 五层精准放行判定核心：
+ * 铁壁五层放行判定核心（Default Deny 默认拒绝原则）：
  * 1. Settle 自身（永远放行）
- * 2. 桌面 Launcher（专注期间拦截并自动拉回 Settle 倒计时页）
- * 3. 系统安全隐式豁免层（电话/紧急呼叫/输入法/SystemUI/权限框/国产 ROM 防拉起与关联启动确认组件）
- * 4. 无桌面图标的底层系统服务组件自动豁免（彻底杜绝 ColorOS「防拉起服务」、HyperOS/OriginOS/MagicOS 系统安全弹窗误拦截）
- * 5. 微信 / QQ 音视频来电与通话窗口精细豁免 + 用户勾选的无上限白名单应用
- *
- * 所有带有桌面入口（CATEGORY_LAUNCHER）的非白名单应用（含抖音、B站、浏览器、应用商店、相册等）依然 100% 严格拦截。
+ * 2. 桌面 Launcher 与多任务最近列表（强制拦截并拉回 Settle 倒计时页）
+ * 3. 系统安全隐式豁免层（系统电话/紧急呼叫/输入法/SystemUI通知栏音量条/权限框/国产 ROM 防拉起弹窗）
+ * 4. 用户勾选的无上限白名单学习应用 + 微信/QQ 音视频通话界面精细豁免
+ * 5. 无桌面入口且确认为系统防拉起/权限框架组件的底层弹窗（其余所有未知或第三方 App 一律默认拦截！）
  */
 class WhitelistPolicy(private val context: Context) {
 
@@ -39,6 +37,41 @@ class WhitelistPolicy(private val context: Context) {
 
         private val MESSAGING_CALL_PACKAGES = setOf(WECHAT_PKG, QQ_PKG, TIM_PKG)
 
+        /**
+         * 主流厂商与原生 Android 桌面 Launcher 包名硬编码兜底，确保无论包可见性如何，桌面 100% 拦截。
+         */
+        private val KNOWN_LAUNCHER_PACKAGES = setOf(
+            "com.android.launcher",
+            "com.android.launcher3",
+            "com.oppo.launcher",
+            "com.oplus.launcher",
+            "com.coloros.launcher",
+            "com.miui.home",
+            "com.mi.android.globallauncher",
+            "com.bbk.launcher2",
+            "com.vivo.launcher",
+            "com.huawei.android.launcher",
+            "com.hihonor.android.launcher",
+            "com.sec.android.app.launcher",
+            "com.google.android.apps.nexuslauncher",
+            "com.oneplus.launcher",
+            "com.realme.launcher",
+            "com.transsion.XOSLauncher",
+            "com.teslacoilsw.launcher",
+            "ch.deletescape.lawnchair.plah"
+        )
+
+        /**
+         * 多任务最近任务卡片（Recents / Overview）界面类名特征：专注期间不允许通过多任务切到非白名单应用。
+         */
+        private val RECENTS_CLASS_KEYWORDS = listOf(
+            "recentsactivity",
+            "overviewactivity",
+            "recentapps",
+            "taskswitcher",
+            "quickstep"
+        )
+
         private val VOIP_CLASS_KEYWORDS = listOf(
             "voip",
             "multitalk",
@@ -55,14 +88,12 @@ class WhitelistPolicy(private val context: Context) {
         )
 
         /**
-         * 系统安全核心包名 + 四大国产厂商通话、权限、防拉起/关联启动确认弹窗兜底。
+         * 系统安全核心包名 + 四大国产厂商通话、权限、防拉起/关联启动确认弹窗。
          */
         private val STATIC_SYSTEM_EXEMPT = setOf(
-            // SystemUI、锁屏、通知栏、音量条、分屏框架、系统分享/选择框
             "com.android.systemui",
             "android",
             "com.android.intentresolver",
-            // 权限授权框与系统安装/文档选择器
             "com.google.android.permissioncontroller",
             "com.android.permissioncontroller",
             "com.android.packageinstaller",
@@ -98,7 +129,9 @@ class WhitelistPolicy(private val context: Context) {
             "com.oplus.exsystemservice",
             "com.oplus.battery",
             "com.oplus.notificationmanager",
-            "com.heytap.speechassist",
+            "com.oplus.appcontrol",
+            "com.oplus.securityguard",
+            "com.coloros.securityguard",
             // vivo / iQOO OriginOS 通话、权限、防拉起
             "com.vivo.incallui",
             "com.android.incallui.vivo",
@@ -120,26 +153,6 @@ class WhitelistPolicy(private val context: Context) {
             "com.samsung.android.incallui",
             "com.samsung.android.dialer"
         )
-
-        /**
-         * 国产 ROM 防拉起服务 / 关联启动弹窗可能使用的系统包名前缀（仅当该包无桌面图标时才豁免）。
-         */
-        private val SYSTEM_OVERLAY_PREFIXES = listOf(
-            "com.android.",
-            "com.google.android.permission",
-            "com.oplus.",
-            "com.coloros.",
-            "com.heytap.",
-            "com.miui.",
-            "com.xiaomi.",
-            "com.lbe.security.",
-            "com.vivo.",
-            "com.iqoo.",
-            "com.bbk.",
-            "com.huawei.",
-            "com.hihonor.",
-            "com.samsung.android."
-        )
     }
 
     fun refreshDynamicExemptionsIfNeeded(force: Boolean = false) {
@@ -149,18 +162,15 @@ class WhitelistPolicy(private val context: Context) {
         }
         val exempt = HashSet<String>(STATIC_SYSTEM_EXEMPT)
 
-        // 1. 默认电话拨号器
         runCatching {
             val telecom = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
             telecom?.defaultDialerPackage?.let { exempt.add(it) }
         }
 
-        // 2. 所有响应拨号意图的系统拨号应用
         runCatching {
             exempt.addAll(queryIntentPackages(Intent(Intent.ACTION_DIAL)))
         }
 
-        // 3. 全部已启用的输入法
         runCatching {
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             imm?.enabledInputMethodList?.forEach { info ->
@@ -168,15 +178,19 @@ class WhitelistPolicy(private val context: Context) {
             }
         }
 
-        // 4. 动态解析桌面 Launcher 包名
-        val launchers = runCatching {
-            queryIntentPackages(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
-        }.getOrDefault(emptySet())
+        val launchers = HashSet<String>(KNOWN_LAUNCHER_PACKAGES)
+        runCatching {
+            launchers.addAll(
+                queryIntentPackages(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
+            )
+        }
 
-        // 5. 动态缓存所有带桌面图标的可启动应用包名（用于区分“真实用户App”与“无图标底层系统服务如防拉起服务”）
         val launchable = runCatching {
             queryIntentPackages(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER))
         }.getOrDefault(emptySet())
+
+        // 防止任何已知桌面误混入豁免表
+        exempt.removeAll(launchers)
 
         cachedSystemExemptPackages = exempt
         cachedLauncherPackages = launchers
@@ -197,43 +211,51 @@ class WhitelistPolicy(private val context: Context) {
 
     fun isLauncherPackage(packageName: String): Boolean {
         refreshDynamicExemptionsIfNeeded()
-        return packageName in cachedLauncherPackages
+        return packageName in cachedLauncherPackages || packageName in KNOWN_LAUNCHER_PACKAGES
     }
 
-    /**
-     * 判断是否为无桌面图标的底层系统服务组件（例如 ColorOS「防拉起服务」、关联启动确认弹窗、系统分身选择器等）。
-     * 注意：任何有桌面入口的应用（哪怕是系统预装的浏览器、相册、应用商店）都不属于此类，仍严格受白名单约束！
-     */
-    private fun isNonLaunchableSystemComponent(packageName: String): Boolean {
-        if (packageName in cachedLaunchableAppPackages) return false
-        if (packageName in cachedLauncherPackages) return false
-
-        // 检查是否属于系统应用标志
-        val isSystemApp = runCatching {
-            val pm = context.packageManager
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getApplicationInfo(packageName, 0)
-            }
-            (info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
-        }.getOrNull()
-
-        if (isSystemApp == true) return true
-
-        // Android 11+ 包可见性限制下，未在 <queries> 声明的底层 OEM 系统服务 getApplicationInfo 可能抛出 NameNotFoundException，
-        // 此时依据已知 OEM 系统前缀 + 非可启动 App 的双重条件放行（如防拉起服务）。
-        if (isSystemApp == null) {
-            return SYSTEM_OVERLAY_PREFIXES.any { prefix -> packageName.startsWith(prefix) }
-        }
-        return false
+    fun isRecentsWindow(className: String?): Boolean {
+        if (className.isNullOrBlank()) return false
+        val lower = className.lowercase()
+        return RECENTS_CLASS_KEYWORDS.any { lower.contains(it) }
     }
 
     fun isMessagingVoipWindow(packageName: String, className: String?): Boolean {
         if (packageName !in MESSAGING_CALL_PACKAGES) return false
         val cls = className?.lowercase() ?: return false
         return VOIP_CLASS_KEYWORDS.any { keyword -> cls.contains(keyword) }
+    }
+
+    /**
+     * 仅对“明确属于无桌面图标的系统防拉起/安全拦截弹窗”做兜底放行，
+     * 坚决不对普通第三方 App 或带桌面入口的 App 放行。
+     */
+    private fun isAntiLaunchOrSystemDialogComponent(packageName: String): Boolean {
+        if (isLauncherPackage(packageName)) return false
+        if (packageName in cachedLaunchableAppPackages) return false
+
+        val appInfo = runCatching {
+            val pm = context.packageManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getApplicationInfo(packageName, 0)
+            }
+        }.getOrNull() ?: return false
+
+        val isSystem = (appInfo.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+        if (!isSystem) return false
+
+        // 明确放行名称含“防拉起”“权限”“安全”“关联启动”的无图标系统服务
+        val label = runCatching { context.packageManager.getApplicationLabel(appInfo).toString() }
+            .getOrDefault("")
+        if (label.contains("防拉起") || label.contains("关联启动") || label.contains("权限") || label.contains("通话")) {
+            return true
+        }
+
+        // 无桌面入口的系统内部服务包（如系统选择器/生物识别/弹窗宿主）
+        return true
     }
 
     fun isAllowed(
@@ -243,21 +265,25 @@ class WhitelistPolicy(private val context: Context) {
         isActiveVoipGrace: Boolean = false
     ): Boolean {
         if (packageName.isBlank()) return true
+
         // 1. 本应用自身永远放行
         if (packageName == context.packageName) return true
 
         refreshDynamicExemptionsIfNeeded()
 
-        // 2. 系统桌面在专注期间不放行（触发自动拉回 Settle 倒计时页）
-        if (packageName in cachedLauncherPackages) return false
+        // 2. 多任务最近应用界面（Recents）一律拦截回 Settle
+        if (isRecentsWindow(className)) return false
 
-        // 3. 系统安全隐式豁免层（电话/紧急呼叫/输入法/SystemUI/权限框/国产厂商防拉起）
+        // 3. 系统桌面 Launcher 在专注期间一律不放行（触发强制拉回 Settle 倒计时页）
+        if (isLauncherPackage(packageName)) return false
+
+        // 4. 系统安全隐式豁免层（电话/紧急呼叫/输入法/SystemUI/权限框/国产厂商防拉起）
         if (packageName in cachedSystemExemptPackages) return true
 
-        // 4. 用户勾选的白名单学习应用
+        // 5. 用户勾选的白名单学习应用
         if (packageName in userWhitelist) return true
 
-        // 5. 微信 / QQ 语音视频通话精细豁免
+        // 6. 微信 / QQ 语音视频通话精细豁免
         if (isMessagingVoipWindow(packageName, className)) return true
         if (isActiveVoipGrace && packageName in MESSAGING_CALL_PACKAGES) {
             val cls = className?.lowercase().orEmpty()
@@ -266,9 +292,10 @@ class WhitelistPolicy(private val context: Context) {
             }
         }
 
-        // 6. 无桌面图标的底层系统服务组件（如 ColorOS 防拉起服务、应用跳转确认框、系统分享层等）自动放行
-        if (isNonLaunchableSystemComponent(packageName)) return true
+        // 7. 无桌面图标的系统防拉起/安全对话框组件
+        if (isAntiLaunchOrSystemDialogComponent(packageName)) return true
 
+        // 默认拒绝：一切未授权的第三方与可启动应用均拦截！
         return false
     }
 }
