@@ -1,0 +1,4 @@
+-keepattributes Signature
+-keepattributes *Annotation*
+-keep class com.settle.focus.data.** { *; }
+-keep class com.settle.focus.service.** { *; }

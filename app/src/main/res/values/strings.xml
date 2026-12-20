@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Settle</string>
+    <string name="accessibility_service_label">Settle 专注守护服务</string>
+    <string name="accessibility_service_description">仅在专注期间于本地识别当前前台应用窗口，用于放行您勾选的白名单学习应用、系统电话及微信/QQ 音视频通话，并在切入非白名单应用或返回桌面时自动回到 Settle 倒计时页。不读取屏幕文字内容，不上传任何数据。</string>
+</resources>
