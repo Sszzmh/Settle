@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.settle.focus.data.FocusHistoryDao
@@ -45,10 +48,6 @@ class FocusSessionManager(
             Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
         }.getOrDefault(0)
 
-    /**
-     * 使用单调时钟 SystemClock.elapsedRealtime() 计算精准剩余时长（毫秒），免疫修改系统时间。
-     * 跨手机重启时自动降级使用墙钟差值（并钳位 >= 0）。
-     */
     fun computeRemainingMs(
         snap: ActiveSessionSnapshot = _snapshot.value,
         nowElapsedMs: Long = SystemClock.elapsedRealtime(),
@@ -99,10 +98,6 @@ class FocusSessionManager(
         startForegroundTimerService()
     }
 
-    /**
-     * 尝试提前结束专注：
-     * 每自然月仅允许 3 次。若额度已耗尽则返回 false，拒绝提前结束。
-     */
     suspend fun tryEarlyExit(): Boolean {
         val snap = preferences.readSnapshotOnce()
         if (snap.status != SessionStatus.RUNNING) return false
@@ -159,6 +154,29 @@ class FocusSessionManager(
         stopForegroundTimerService()
         if (completedNormally) {
             FocusForegroundService.showCompletedNotification(context, actualDurationMs)
+            if (preferences.isVibrateOnCompleteEnabled()) {
+                triggerGentleCompleteVibration()
+            }
+        }
+    }
+
+    private fun triggerGentleCompleteVibration() {
+        runCatching {
+            val pattern = longArrayOf(0, 120, 120, 180)
+            val amplitudes = intArrayOf(0, 140, 0, 180)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, amplitudes, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator?.vibrate(VibrationEffect.createWaveform(pattern, amplitudes, -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator?.vibrate(pattern, -1)
+                }
+            }
         }
     }
 
@@ -171,10 +189,6 @@ class FocusSessionManager(
         }
     }
 
-    /**
-     * 开机重启或系统时间修改后恢复状态。
-     * 注意：遵循 Android 15 约束，BOOT_COMPLETED 不直接启动前台服务，而是重算剩余时间 + 补种闹钟 + 更新通知。
-     */
     suspend fun recoverAfterBootOrTimeChange(fromBoot: Boolean) {
         val snap = preferences.readSnapshotOnce()
         if (snap.status != SessionStatus.RUNNING) return

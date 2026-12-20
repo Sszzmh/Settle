@@ -1,10 +1,8 @@
 package com.settle.focus.ui.screens
 
-import android.net.Uri
+import android.app.Activity
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -35,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -48,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -85,36 +86,50 @@ fun FocusScreen(
     whitelistedApps: List<InstalledAppInfo>,
     backdrop: FocusBackdrop,
     customBackdropPath: String?,
+    keepScreenOn: Boolean,
     remainingEarlyExits: Int,
     accessibilityHealthy: Boolean,
-    blockedBannerLabel: String?,
+    noticeMessage: String?,
     onLaunchApp: (String) -> Unit,
     onSelectBackdrop: (FocusBackdrop) -> Unit,
-    onPickCustomBackdrop: (Uri) -> Unit,
+    onShowNotice: (String) -> Unit,
     onRequestEarlyExit: () -> Unit,
     onOpenPermissions: () -> Unit
 ) {
-    // 专注期间拦截系统返回键，避免误退出倒计时页
+    val palette = SettleColors.current
+    val context = LocalContext.current
+
+    // 专注期间拦截系统返回键
     BackHandler(enabled = true) { /* intentionally consumed during focus */ }
+
+    // 按需保持专注倒计时页屏幕常亮
+    DisposableEffect(keepScreenOn) {
+        val window = (context as? Activity)?.window
+        if (keepScreenOn) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
 
     var showAllAppsSheet by remember { mutableStateOf(false) }
     var showBackdropSheet by remember { mutableStateOf(false) }
     var showEarlyExitDialog by remember { mutableStateOf(false) }
     var showQuotaExhaustedDialog by remember { mutableStateOf(false) }
+    var showCustomLockedDialog by remember { mutableStateOf(false) }
 
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            onPickCustomBackdrop(uri)
-        }
+    val hasCustomBackdrop = remember(customBackdropPath) {
+        customBackdropPath?.let { File(it).exists() } == true
     }
 
     val isDarkSurface = backdrop.isDark
-    val primaryTextColor = if (isDarkSurface) Color(0xFFF7F6F2) else SettleColors.InkPrimary
-    val secondaryTextColor = if (isDarkSurface) Color(0xFFD0CFC9) else SettleColors.InkSecondary
+    val primaryTextColor = if (isDarkSurface) Color(0xFFF7F6F2) else Color(0xFF18181B)
+    val secondaryTextColor = if (isDarkSurface) Color(0xFFD0CFC9) else Color(0xFF63625D)
     val subtleSurfaceColor = if (isDarkSurface) Color.Black.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.72f)
-    val subtleBorderColor = if (isDarkSurface) Color.White.copy(alpha = 0.14f) else SettleColors.Hairline
+    val subtleBorderColor = if (isDarkSurface) Color.White.copy(alpha = 0.14f) else Color(0xFFDCD9D2)
 
     val progress = remember(remainingMs, totalDurationMs) {
         if (totalDurationMs <= 0L) 0f
@@ -127,22 +142,20 @@ fun FocusScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 1. 高级感中性背景层
         FocusBackdropLayer(
             backdrop = backdrop,
             customBackdropPath = customBackdropPath
         )
 
-        // 2. 前景极简内容层
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 16.dp),
+                .padding(horizontal = 22.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // 顶部状态与背景切换
+            // 顶栏：品牌名 + 背景切换
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -154,7 +167,7 @@ fun FocusScreen(
                         letterSpacing = 0.6.sp,
                         fontWeight = FontWeight.Medium
                     ),
-                    color = primaryTextColor.copy(alpha = 0.86f)
+                    color = primaryTextColor.copy(alpha = 0.88f)
                 )
 
                 Surface(
@@ -169,7 +182,7 @@ fun FocusScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Image,
-                            contentDescription = "切换背景",
+                            contentDescription = "切换壁纸",
                             tint = primaryTextColor,
                             modifier = Modifier.size(15.dp)
                         )
@@ -185,11 +198,10 @@ fun FocusScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 异常状态告警：若无障碍中途被关闭
             if (!accessibilityHealthy) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = SettleColors.StatusWarnBg,
+                    color = palette.statusWarnBg,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(onClick = onOpenPermissions)
@@ -201,22 +213,21 @@ fun FocusScreen(
                         Icon(
                             imageVector = Icons.Outlined.WarningAmber,
                             contentDescription = null,
-                            tint = SettleColors.StatusWarn,
+                            tint = palette.statusWarn,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "无障碍守护已中断，点击一键恢复应用限制",
                             style = MaterialTheme.typography.bodySmall,
-                            color = SettleColors.StatusWarn
+                            color = palette.statusWarn
                         )
                     }
                 }
             }
 
-            // 克制的非白名单拦截提示条（仅停留 3 秒）
             AnimatedVisibility(
-                visible = !blockedBannerLabel.isNullOrBlank(),
+                visible = !noticeMessage.isNullOrBlank(),
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
@@ -227,7 +238,7 @@ fun FocusScreen(
                     modifier = Modifier.padding(top = 8.dp)
                 ) {
                     Text(
-                        text = "专注中，暂不开放 ${blockedBannerLabel.orEmpty()}",
+                        text = noticeMessage.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         color = primaryTextColor,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
@@ -237,7 +248,6 @@ fun FocusScreen(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            // 核心视觉：大号等宽倒计时 + 单线进度 + 预计结束时间
             Text(
                 text = formatDurationTimer(remainingMs),
                 style = MaterialTheme.typography.displayLarge.copy(
@@ -271,7 +281,7 @@ fun FocusScreen(
 
             Spacer(modifier = Modifier.weight(1.1f))
 
-            // 专属白名单应用启动台（专注期内仅在此打开允许的学习应用）
+            // 专属白名单应用启动台（等宽对齐，彻底消除文字截断）
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = subtleSurfaceColor,
@@ -279,7 +289,7 @@ fun FocusScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     if (whitelistedApps.isEmpty()) {
@@ -289,21 +299,21 @@ fun FocusScreen(
                             color = secondaryTextColor
                         )
                     } else {
-                        val previewCount = if (whitelistedApps.size <= 5) whitelistedApps.size else 4
-                        val previewApps = whitelistedApps.take(previewCount)
+                        val showOverflowButton = whitelistedApps.size > 5
+                        val previewApps = if (showOverflowButton) whitelistedApps.take(4) else whitelistedApps
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             previewApps.forEach { appInfo ->
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
-                                        .width(62.dp)
+                                        .weight(1f)
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable { onLaunchApp(appInfo.packageName) }
-                                        .padding(vertical = 4.dp)
+                                        .padding(vertical = 4.dp, horizontal = 2.dp)
                                 ) {
                                     AppIconImage(
                                         drawable = appInfo.icon,
@@ -317,19 +327,20 @@ fun FocusScreen(
                                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                                         color = primaryTextColor,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
                                     )
                                 }
                             }
 
-                            if (whitelistedApps.size > 5) {
+                            if (showOverflowButton) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
-                                        .width(62.dp)
+                                        .weight(1f)
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable { showAllAppsSheet = true }
-                                        .padding(vertical = 4.dp)
+                                        .padding(vertical = 4.dp, horizontal = 2.dp)
                                 ) {
                                     Box(
                                         contentAlignment = Alignment.Center,
@@ -347,10 +358,11 @@ fun FocusScreen(
                                     }
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Text(
-                                        text = "全部 ${whitelistedApps.size}",
+                                        text = "全部(${whitelistedApps.size})",
                                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                                         color = primaryTextColor,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        textAlign = TextAlign.Center
                                     )
                                 }
                             }
@@ -361,7 +373,6 @@ fun FocusScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // 底部克制入口：每月 3 次提前结束（无暂停/继续）
             TextButton(
                 onClick = {
                     if (remainingEarlyExits > 0) {
@@ -384,12 +395,11 @@ fun FocusScreen(
         }
     }
 
-    // 全部白名单应用抽屉（不设上限）
     if (showAllAppsSheet) {
         ModalBottomSheet(
             onDismissRequest = { showAllAppsSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = SettleColors.SurfacePure
+            containerColor = palette.surface
         ) {
             Column(
                 modifier = Modifier
@@ -400,7 +410,7 @@ fun FocusScreen(
                 Text(
                     text = "允许使用的应用（${whitelistedApps.size}）",
                     style = MaterialTheme.typography.titleMedium,
-                    color = SettleColors.InkPrimary
+                    color = palette.inkPrimary
                 )
                 Spacer(modifier = Modifier.height(16.dp))
                 LazyVerticalGrid(
@@ -431,7 +441,7 @@ fun FocusScreen(
                             Text(
                                 text = appInfo.label,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = SettleColors.InkPrimary,
+                                color = palette.inkPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -442,11 +452,11 @@ fun FocusScreen(
         }
     }
 
-    // 背景样式选择器（4 套内置精选 + 相册自选）
+    // 专注中壁纸切换面板：内置壁纸自由切换，修改自定义壁纸明确提示专注状态下不支持修改
     if (showBackdropSheet) {
         ModalBottomSheet(
             onDismissRequest = { showBackdropSheet = false },
-            containerColor = SettleColors.SurfacePure
+            containerColor = palette.surface
         ) {
             Column(
                 modifier = Modifier
@@ -455,9 +465,9 @@ fun FocusScreen(
                     .padding(horizontal = 20.dp, vertical = 8.dp)
             ) {
                 Text(
-                    text = "倒计时背景",
+                    text = "切换专注壁纸",
                     style = MaterialTheme.typography.titleMedium,
-                    color = SettleColors.InkPrimary
+                    color = palette.inkPrimary
                 )
                 Spacer(modifier = Modifier.height(14.dp))
 
@@ -476,7 +486,7 @@ fun FocusScreen(
                         val active = backdrop == option
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = if (active) SettleColors.AccentDark else SettleColors.SurfaceMuted,
+                            color = if (active) palette.accent else palette.surfaceMuted,
                             modifier = Modifier
                                 .weight(1f)
                                 .clickable {
@@ -491,13 +501,13 @@ fun FocusScreen(
                                 Text(
                                     text = option.title,
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = if (active) SettleColors.AccentOnDark else SettleColors.InkPrimary
+                                    color = if (active) palette.onAccent else palette.inkPrimary
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = option.subtitle,
                                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
-                                    color = if (active) SettleColors.AccentOnDark.copy(alpha = 0.72f) else SettleColors.InkSecondary,
+                                    color = if (active) palette.onAccent.copy(alpha = 0.72f) else palette.inkSecondary,
                                     maxLines = 1
                                 )
                             }
@@ -507,35 +517,69 @@ fun FocusScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
+                if (hasCustomBackdrop) {
+                    val active = backdrop == FocusBackdrop.CUSTOM
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (active) palette.accent else palette.surfaceMuted,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onSelectBackdrop(FocusBackdrop.CUSTOM)
+                                showBackdropSheet = false
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoLibrary,
+                                contentDescription = null,
+                                tint = if (active) palette.onAccent else palette.inkPrimary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "使用已保存的自定义壁纸",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (active) palette.onAccent else palette.inkPrimary
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+
+                // 专注状态下不可打开相册修改自定义壁纸
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = if (backdrop == FocusBackdrop.CUSTOM) SettleColors.AccentDark else SettleColors.SurfacePure,
-                    border = BorderStroke(1.dp, SettleColors.Hairline),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.hairline),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
                             showBackdropSheet = false
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
+                            showCustomLockedDialog = true
+                            onShowNotice("专注状态下不支持修改自定义壁纸")
                         }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.PhotoLibrary,
+                            imageVector = Icons.Outlined.Lock,
                             contentDescription = null,
-                            tint = if (backdrop == FocusBackdrop.CUSTOM) SettleColors.AccentOnDark else SettleColors.InkPrimary,
-                            modifier = Modifier.size(18.dp)
+                            tint = palette.inkTertiary,
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "从手机相册选择背景图",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (backdrop == FocusBackdrop.CUSTOM) SettleColors.AccentOnDark else SettleColors.InkPrimary
+                            text = "自定义壁纸（专注状态下不支持修改）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.inkSecondary
                         )
                     }
                 }
@@ -545,19 +589,40 @@ fun FocusScreen(
         }
     }
 
-    // 提前结束二次确认
+    if (showCustomLockedDialog) {
+        AlertDialog(
+            onDismissRequest = { showCustomLockedDialog = false },
+            containerColor = palette.surface,
+            title = {
+                Text("专注状态下不支持修改", color = palette.inkPrimary)
+            },
+            text = {
+                Text(
+                    text = "为避免专注期间打开相册造成分心，专注进行中不支持选择或更换自定义壁纸。请在结束专注后，前往首页右上角「设置」中自由更换。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.inkSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showCustomLockedDialog = false }) {
+                    Text("知道了", color = palette.inkPrimary)
+                }
+            }
+        )
+    }
+
     if (showEarlyExitDialog) {
         AlertDialog(
             onDismissRequest = { showEarlyExitDialog = false },
-            containerColor = SettleColors.SurfacePure,
+            containerColor = palette.surface,
             title = {
-                Text("确认提前结束本次专注？", color = SettleColors.InkPrimary)
+                Text("确认提前结束本次专注？", color = palette.inkPrimary)
             },
             text = {
                 Text(
                     text = "每月仅允许提前结束 ${SessionPreferences.MAX_MONTHLY_EARLY_EXITS} 次。确认后将消耗 1 次额度，本月还将剩余 ${(remainingEarlyExits - 1).coerceAtLeast(0)} 次。",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = SettleColors.InkSecondary
+                    color = palette.inkSecondary
                 )
             },
             confirmButton = {
@@ -567,35 +632,34 @@ fun FocusScreen(
                         onRequestEarlyExit()
                     }
                 ) {
-                    Text("确认结束", color = SettleColors.StatusDanger)
+                    Text("确认结束", color = palette.statusDanger)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showEarlyExitDialog = false }) {
-                    Text("继续专注", color = SettleColors.InkPrimary)
+                    Text("继续专注", color = palette.inkPrimary)
                 }
             }
         )
     }
 
-    // 月度额度耗尽提示
     if (showQuotaExhaustedDialog) {
         AlertDialog(
             onDismissRequest = { showQuotaExhaustedDialog = false },
-            containerColor = SettleColors.SurfacePure,
+            containerColor = palette.surface,
             title = {
-                Text("本月提前结束次数已用完", color = SettleColors.InkPrimary)
+                Text("本月提前结束次数已用完", color = palette.inkPrimary)
             },
             text = {
                 Text(
                     text = "为了守住学习专注的底线，Settle 每月仅提供 ${SessionPreferences.MAX_MONTHLY_EARLY_EXITS} 次提前结束机会。请安心完成本次倒计时，到点后将自动解除所有限制。",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = SettleColors.InkSecondary
+                    color = palette.inkSecondary
                 )
             },
             confirmButton = {
                 TextButton(onClick = { showQuotaExhaustedDialog = false }) {
-                    Text("回到专注", color = SettleColors.InkPrimary)
+                    Text("回到专注", color = palette.inkPrimary)
                 }
             }
         )
@@ -636,7 +700,6 @@ private fun FocusBackdropLayer(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-            // 清水混凝土微亮，叠加克制的柔和暗调遮罩保证白色倒计时数字极高可读性
             Box(
                 modifier = Modifier
                     .fillMaxSize()

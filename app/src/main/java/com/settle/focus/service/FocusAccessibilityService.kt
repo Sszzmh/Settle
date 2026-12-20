@@ -17,9 +17,9 @@ import kotlinx.coroutines.launch
  * Settle 无障碍专注守护服务：
  * - 仅响应 TYPE_WINDOW_STATE_CHANGED（极低耗电，不采集屏幕文字）
  * - 专注期间：
- *   1. 解锁或按 Home 键回到桌面 → 自动拉回 Settle 倒计时页（专注期内只能在倒计时页内打开白名单应用）
- *   2. 切入白名单学习应用 → 完全静默放行，不遮挡，保证白名单应用自身悬浮窗/画中画/输入法正常使用
- *   3. 系统来电、微信/QQ 音视频来电与通话界面 → 100% 放行（即使微信/QQ不在白名单）
+ *   1. 解锁或按 Home 键回到桌面 → 自动拉回 Settle 倒计时页
+ *   2. 切入白名单学习应用 → 完全静默放行，不遮挡，保证白名单应用自身悬浮窗/画中画/防拉起弹窗/输入法正常使用
+ *   3. 系统来电、微信/QQ 音视频来电与通话界面 → 100% 放行
  *   4. 误点非白名单应用或分屏挂非白名单应用 → 毫秒级拉回 Settle 倒计时页并轻提示
  */
 class FocusAccessibilityService : AccessibilityService() {
@@ -37,18 +37,32 @@ class FocusAccessibilityService : AccessibilityService() {
         var lastBlockedTimestampMs: Long = 0L
             private set
 
+        @Volatile
+        private var lastVoipActiveElapsedMs: Long = 0L
+
+        @Volatile
+        private var lastWhitelistLaunchElapsedMs: Long = 0L
+
         fun clearBlockedNotice() {
             lastBlockedAppLabel = null
         }
 
+        fun markLaunchingWhitelistedApp() {
+            lastWhitelistLaunchElapsedMs = SystemClock.elapsedRealtime()
+        }
+
+        fun isCurrentlyInVoipCall(): Boolean {
+            return (SystemClock.elapsedRealtime() - lastVoipActiveElapsedMs) < VOIP_GRACE_WINDOW_MS
+        }
+
         private const val DEBOUNCE_MS = 450L
         private const val VOIP_GRACE_WINDOW_MS = 12_000L
+        private const val WHITELIST_LAUNCH_GRACE_MS = 2_000L
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var lastRedirectElapsedMs: Long = 0L
-    private var lastVoipActiveElapsedMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -64,9 +78,7 @@ class FocusAccessibilityService : AccessibilityService() {
         val sessionManager = app.sessionManager
         val snap = sessionManager.snapshot.value
 
-        // 非专注状态不做任何干预
         if (!sessionManager.isFocusActive()) {
-            // 若状态还是 RUNNING 但单调时钟已归零，兜底自动完成，绝不超时死锁
             if (snap.status == com.settle.focus.domain.SessionStatus.RUNNING) {
                 serviceScope.launch { sessionManager.completeIfExpiredOrForce(forceComplete = false) }
             }
@@ -87,7 +99,7 @@ class FocusAccessibilityService : AccessibilityService() {
         }
         val inVoipGrace = (nowElapsed - lastVoipActiveElapsedMs) < VOIP_GRACE_WINDOW_MS
 
-        // 放行纯系统无焦点浮层（如 Toast / 音量条等），避免误触
+        // 放行纯系统无焦点浮层（如 Toast / 音量条 / 关联启动对话过渡）
         if (isTransientSystemClass(cls)) return
 
         val whitelist = snap.sessionWhitelist
@@ -99,6 +111,12 @@ class FocusAccessibilityService : AccessibilityService() {
         )
 
         if (!allowed) {
+            // 如果刚从 Settle 点击打开白名单应用，且遇到未知系统防拉起对话框（Dialog/Alert），在 2 秒启动过渡期内不误拦截
+            val inLaunchGrace = (nowElapsed - lastWhitelistLaunchElapsedMs) < WHITELIST_LAUNCH_GRACE_MS
+            if (inLaunchGrace && !policy.isLauncherPackage(pkg) && isDialogLikeWindow(cls)) {
+                return
+            }
+
             val isFromLauncher = policy.isLauncherPackage(pkg)
             triggerReturnToSettle(
                 blockedPackage = if (isFromLauncher) null else pkg,
@@ -107,8 +125,7 @@ class FocusAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 即使当前聚焦窗口是白名单应用，也扫描多窗口（分屏 / 小窗）是否存在非白名单应用逃逸
-        // 注意：绝不拦截白名单应用自己的悬浮窗或系统窗口
+        // 扫描分屏 / 小窗是否存在非白名单应用逃逸
         checkMultiWindowEscape(whitelist, inVoipGrace, nowElapsed)
     }
 
@@ -125,7 +142,6 @@ class FocusAccessibilityService : AccessibilityService() {
             if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
             val rootPkg = runCatching { win.root?.packageName?.toString() }.getOrNull() ?: continue
             if (rootPkg.isBlank() || rootPkg == packageName) continue
-            // 桌面作为底层背景窗口在透明/小窗场景下可能可见，仅拦截明确的非白名单第三方应用窗口
             if (policy.isLauncherPackage(rootPkg)) continue
 
             val allowed = policy.isAllowed(
@@ -180,7 +196,19 @@ class FocusAccessibilityService : AccessibilityService() {
         val lower = className.lowercase()
         return lower.contains("toast") ||
             lower.contains("volumedialog") ||
-            lower.contains("inputmethod")
+            lower.contains("inputmethod") ||
+            lower.contains("resolveractivity") ||
+            lower.contains("chooseractivity")
+    }
+
+    private fun isDialogLikeWindow(className: String?): Boolean {
+        if (className.isNullOrBlank()) return false
+        val lower = className.lowercase()
+        return lower.contains("dialog") ||
+            lower.contains("alert") ||
+            lower.contains("bottomsheet") ||
+            lower.contains("confirm") ||
+            lower.contains("intercept")
     }
 
     override fun onInterrupt() {

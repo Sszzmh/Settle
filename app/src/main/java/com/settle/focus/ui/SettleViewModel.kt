@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.settle.focus.SettleApplication
 import com.settle.focus.data.FocusHistoryEntity
 import com.settle.focus.domain.ActiveSessionSnapshot
+import com.settle.focus.domain.AppColorTheme
 import com.settle.focus.domain.FocusBackdrop
 import com.settle.focus.domain.InstalledAppInfo
 import com.settle.focus.domain.PermissionHealth
@@ -49,6 +50,15 @@ class SettleViewModel(application: Application) : AndroidViewModel(application) 
     val customBackdropPath: StateFlow<String?> = preferences.customBackdropPathFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    val appColorTheme: StateFlow<AppColorTheme> = preferences.appColorThemeFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppColorTheme.WARM_PAPER)
+
+    val keepScreenOn: StateFlow<Boolean> = preferences.keepScreenOnFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val vibrateOnComplete: StateFlow<Boolean> = preferences.vibrateOnCompleteFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
     val remainingEarlyExits: StateFlow<Int> = preferences.remainingEarlyExitsThisMonthFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, 3)
 
@@ -73,8 +83,8 @@ class SettleViewModel(application: Application) : AndroidViewModel(application) 
     private val _permissionHealth = MutableStateFlow(PermissionAndOemHelper.checkHealth(app))
     val permissionHealth: StateFlow<PermissionHealth> = _permissionHealth.asStateFlow()
 
-    private val _blockedBannerLabel = MutableStateFlow<String?>(null)
-    val blockedBannerLabel: StateFlow<String?> = _blockedBannerLabel.asStateFlow()
+    private val _focusNoticeMessage = MutableStateFlow<String?>(null)
+    val focusNoticeMessage: StateFlow<String?> = _focusNoticeMessage.asStateFlow()
 
     init {
         refreshInstalledApps()
@@ -123,6 +133,24 @@ class SettleViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun selectAppColorTheme(theme: AppColorTheme) {
+        viewModelScope.launch {
+            preferences.setAppColorTheme(theme)
+        }
+    }
+
+    fun setKeepScreenOn(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setKeepScreenOn(enabled)
+        }
+    }
+
+    fun setVibrateOnComplete(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setVibrateOnComplete(enabled)
+        }
+    }
+
     fun startFocus() {
         viewModelScope.launch {
             val minutes = selectedDurationMinutes.value
@@ -146,7 +174,12 @@ class SettleViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun launchWhitelistedApp(packageName: String): Boolean {
-        return appsRepo.launchApp(packageName)
+        FocusAccessibilityService.markLaunchingWhitelistedApp()
+        val ok = appsRepo.launchApp(packageName)
+        if (!ok) {
+            showFocusNotice("无法打开该应用，可能已被卸载或停用")
+        }
+        return ok
     }
 
     fun selectBackdrop(backdrop: FocusBackdrop) {
@@ -155,23 +188,17 @@ class SettleViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun cycleBuiltinBackdrop() {
-        val order = listOf(
-            FocusBackdrop.SLATE,
-            FocusBackdrop.ARCHITECTURE,
-            FocusBackdrop.MIST,
-            FocusBackdrop.WARM_STONE
-        )
-        val current = selectedBackdrop.value
-        val nextIndex = (order.indexOf(current) + 1) % order.size
-        selectBackdrop(order[nextIndex])
-    }
-
     fun saveCustomBackdropFromUri(uri: Uri) {
         viewModelScope.launch {
             val destPath = withContext(Dispatchers.IO) {
                 runCatching {
-                    val outFile = File(app.filesDir, "custom_backdrop.jpg")
+                    // 清理旧自定义壁纸，并使用带时间戳的新文件名防止 Coil 缓存旧图
+                    app.filesDir.listFiles()?.forEach { file ->
+                        if (file.name.startsWith("custom_backdrop_")) {
+                            file.delete()
+                        }
+                    }
+                    val outFile = File(app.filesDir, "custom_backdrop_${System.currentTimeMillis()}.jpg")
                     app.contentResolver.openInputStream(uri)?.use { input ->
                         outFile.outputStream().use { output ->
                             input.copyTo(output)
@@ -186,14 +213,31 @@ class SettleViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun clearCustomBackdrop() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                app.filesDir.listFiles()?.forEach { file ->
+                    if (file.name.startsWith("custom_backdrop_")) {
+                        file.delete()
+                    }
+                }
+            }
+            preferences.setCustomBackdropPath(null)
+        }
+    }
+
     fun showBlockedAppBanner(label: String?) {
         if (label.isNullOrBlank()) return
-        _blockedBannerLabel.value = label
         FocusAccessibilityService.clearBlockedNotice()
+        showFocusNotice("专注中，暂不开放 $label")
+    }
+
+    fun showFocusNotice(message: String) {
+        _focusNoticeMessage.value = message
         viewModelScope.launch {
             delay(3_200L)
-            if (_blockedBannerLabel.value == label) {
-                _blockedBannerLabel.value = null
+            if (_focusNoticeMessage.value == message) {
+                _focusNoticeMessage.value = null
             }
         }
     }

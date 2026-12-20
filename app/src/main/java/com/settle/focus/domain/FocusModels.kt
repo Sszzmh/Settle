@@ -8,6 +8,23 @@ enum class SessionStatus {
     COMPLETED
 }
 
+enum class AppColorTheme(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val isDark: Boolean
+) {
+    WARM_PAPER("warm_paper", "暖纸", "温润米白 · 深炭墨", false),
+    PURE_WHITE("pure_white", "极简白", "纯粹白底 · 极黑字", false),
+    PURE_BLACK("pure_black", "深邃黑", "极简暗黑 · 柔白字", true),
+    COOL_STONE("cool_stone", "冷石", "极淡冷灰 · 铅墨色", false);
+
+    companion object {
+        fun fromKey(key: String?): AppColorTheme =
+            entries.firstOrNull { it.key == key } ?: WARM_PAPER
+    }
+}
+
 enum class FocusBackdrop(
     val key: String,
     val title: String,
@@ -18,7 +35,7 @@ enum class FocusBackdrop(
     ARCHITECTURE("architecture", "光影", "清水建筑极简", true),
     MIST("mist", "雾岚", "静谧远山微雾", true),
     WARM_STONE("warm_stone", "暖石", "极简柔和留白", false),
-    CUSTOM("custom", "相册", "自定义背景图", true);
+    CUSTOM("custom", "自定义", "相册精选壁纸", true);
 
     companion object {
         fun fromKey(key: String?): FocusBackdrop =

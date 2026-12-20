@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.settle.focus.domain.ActiveSessionSnapshot
+import com.settle.focus.domain.AppColorTheme
 import com.settle.focus.domain.FocusBackdrop
 import com.settle.focus.domain.SessionStatus
 import kotlinx.coroutines.flow.Flow
@@ -40,6 +41,9 @@ class SessionPreferences(private val context: Context) {
         private val KEY_SAVED_WHITELIST = stringSetPreferencesKey("saved_whitelist")
         private val KEY_BACKDROP = stringPreferencesKey("focus_backdrop")
         private val KEY_CUSTOM_BACKDROP_PATH = stringPreferencesKey("custom_backdrop_path")
+        private val KEY_APP_COLOR_THEME = stringPreferencesKey("app_color_theme")
+        private val KEY_KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
+        private val KEY_VIBRATE_ON_COMPLETE = booleanPreferencesKey("vibrate_on_complete")
 
         private val KEY_EARLY_EXIT_MONTH = stringPreferencesKey("early_exit_month")
         private val KEY_EARLY_EXIT_USED = intPreferencesKey("early_exit_used")
@@ -82,6 +86,18 @@ class SessionPreferences(private val context: Context) {
         prefs[KEY_CUSTOM_BACKDROP_PATH]
     }
 
+    val appColorThemeFlow: Flow<AppColorTheme> = context.settleDataStore.data.map { prefs ->
+        AppColorTheme.fromKey(prefs[KEY_APP_COLOR_THEME])
+    }
+
+    val keepScreenOnFlow: Flow<Boolean> = context.settleDataStore.data.map { prefs ->
+        prefs[KEY_KEEP_SCREEN_ON] ?: false
+    }
+
+    val vibrateOnCompleteFlow: Flow<Boolean> = context.settleDataStore.data.map { prefs ->
+        prefs[KEY_VIBRATE_ON_COMPLETE] ?: true
+    }
+
     val remainingEarlyExitsThisMonthFlow: Flow<Int> = context.settleDataStore.data.map { prefs ->
         val savedMonth = prefs[KEY_EARLY_EXIT_MONTH]
         val used = if (savedMonth == currentYearMonthKey()) prefs[KEY_EARLY_EXIT_USED] ?: 0 else 0
@@ -93,6 +109,8 @@ class SessionPreferences(private val context: Context) {
     }
 
     suspend fun readSnapshotOnce(): ActiveSessionSnapshot = sessionSnapshotFlow.first()
+
+    suspend fun isVibrateOnCompleteEnabled(): Boolean = vibrateOnCompleteFlow.first()
 
     suspend fun saveSessionSnapshot(snapshot: ActiveSessionSnapshot) {
         context.settleDataStore.edit { prefs ->
@@ -127,10 +145,35 @@ class SessionPreferences(private val context: Context) {
         }
     }
 
-    suspend fun setCustomBackdropPath(path: String) {
+    suspend fun setCustomBackdropPath(path: String?) {
         context.settleDataStore.edit { prefs ->
-            prefs[KEY_CUSTOM_BACKDROP_PATH] = path
-            prefs[KEY_BACKDROP] = FocusBackdrop.CUSTOM.key
+            if (path.isNullOrBlank()) {
+                prefs.remove(KEY_CUSTOM_BACKDROP_PATH)
+                if (prefs[KEY_BACKDROP] == FocusBackdrop.CUSTOM.key) {
+                    prefs[KEY_BACKDROP] = FocusBackdrop.SLATE.key
+                }
+            } else {
+                prefs[KEY_CUSTOM_BACKDROP_PATH] = path
+                prefs[KEY_BACKDROP] = FocusBackdrop.CUSTOM.key
+            }
+        }
+    }
+
+    suspend fun setAppColorTheme(theme: AppColorTheme) {
+        context.settleDataStore.edit { prefs ->
+            prefs[KEY_APP_COLOR_THEME] = theme.key
+        }
+    }
+
+    suspend fun setKeepScreenOn(enabled: Boolean) {
+        context.settleDataStore.edit { prefs ->
+            prefs[KEY_KEEP_SCREEN_ON] = enabled
+        }
+    }
+
+    suspend fun setVibrateOnComplete(enabled: Boolean) {
+        context.settleDataStore.edit { prefs ->
+            prefs[KEY_VIBRATE_ON_COMPLETE] = enabled
         }
     }
 
@@ -140,10 +183,6 @@ class SessionPreferences(private val context: Context) {
         }
     }
 
-    /**
-     * Atomically consumes one monthly early-exit quota.
-     * Returns true if allowed & consumed, false if monthly quota (3) is exhausted.
-     */
     suspend fun tryConsumeEarlyExitQuota(): Boolean {
         val currentMonth = currentYearMonthKey()
         var consumed = false

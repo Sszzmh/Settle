@@ -14,7 +14,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
@@ -30,6 +29,7 @@ fun AppIconImage(
     cornerRadius: Dp = 10.dp,
     modifier: Modifier = Modifier
 ) {
+    val palette = SettleColors.current
     val bitmap = remember(drawable) {
         drawable?.let {
             runCatching { it.toBitmap(width = 128, height = 128).asImageBitmap() }.getOrNull()
@@ -51,12 +51,12 @@ fun AppIconImage(
             modifier = modifier
                 .size(size)
                 .clip(RoundedCornerShape(cornerRadius))
-                .background(SettleColors.SurfaceMuted)
+                .background(palette.surfaceMuted)
         ) {
             Icon(
                 imageVector = Icons.Outlined.Apps,
                 contentDescription = contentDescription,
-                tint = SettleColors.InkSecondary,
+                tint = palette.inkSecondary,
                 modifier = Modifier.size(size * 0.55f)
             )
         }

@@ -1,5 +1,6 @@
 package com.settle.focus
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -10,11 +11,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.settle.focus.domain.SessionStatus
 import com.settle.focus.ui.SettleViewModel
@@ -24,6 +29,7 @@ import com.settle.focus.ui.screens.FocusScreen
 import com.settle.focus.ui.screens.HistoryScreen
 import com.settle.focus.ui.screens.HomeScreen
 import com.settle.focus.ui.screens.PermissionWizardScreen
+import com.settle.focus.ui.screens.SettingsScreen
 import com.settle.focus.ui.theme.SettleTheme
 
 class MainActivity : ComponentActivity() {
@@ -42,7 +48,8 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            SettleTheme {
+            val appColorTheme by viewModel.appColorTheme.collectAsStateWithLifecycle()
+            SettleTheme(appTheme = appColorTheme) {
                 SettleAppRoot(viewModel = viewModel)
             }
         }
@@ -83,6 +90,7 @@ private object Routes {
     const val PICKER = "picker"
     const val PERMISSIONS = "permissions"
     const val HISTORY = "history"
+    const val SETTINGS = "settings"
     const val FOCUS = "focus"
     const val COMPLETE = "complete"
 }
@@ -90,6 +98,8 @@ private object Routes {
 @Composable
 private fun SettleAppRoot(viewModel: SettleViewModel) {
     val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
 
     val sessionSnapshot by viewModel.sessionSnapshot.collectAsStateWithLifecycle()
     val selectedMinutes by viewModel.selectedDurationMinutes.collectAsStateWithLifecycle()
@@ -99,18 +109,34 @@ private fun SettleAppRoot(viewModel: SettleViewModel) {
     val remainingMs by viewModel.remainingMs.collectAsStateWithLifecycle()
     val backdrop by viewModel.selectedBackdrop.collectAsStateWithLifecycle()
     val customBackdropPath by viewModel.customBackdropPath.collectAsStateWithLifecycle()
+    val appColorTheme by viewModel.appColorTheme.collectAsStateWithLifecycle()
+    val keepScreenOn by viewModel.keepScreenOn.collectAsStateWithLifecycle()
+    val vibrateOnComplete by viewModel.vibrateOnComplete.collectAsStateWithLifecycle()
     val remainingEarlyExits by viewModel.remainingEarlyExits.collectAsStateWithLifecycle()
     val permissionHealth by viewModel.permissionHealth.collectAsStateWithLifecycle()
-    val blockedBannerLabel by viewModel.blockedBannerLabel.collectAsStateWithLifecycle()
+    val focusNoticeMessage by viewModel.focusNoticeMessage.collectAsStateWithLifecycle()
     val recentHistory by viewModel.recentHistory.collectAsStateWithLifecycle()
     val todayFocusedMs by viewModel.todayFocusedMs.collectAsStateWithLifecycle()
 
-    // 状态驱动自动路由：专注中强制落在倒计时页，自然完成后进入完成页
+    // 根据当前页面的真实背景明暗动态调整状态栏与导航栏图标颜色
+    val view = LocalView.current
+    val isCurrentSurfaceDark = if (currentRoute == Routes.FOCUS) {
+        backdrop.isDark
+    } else {
+        appColorTheme.isDark
+    }
+    SideEffect {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = !isCurrentSurfaceDark
+        controller.isAppearanceLightNavigationBars = !isCurrentSurfaceDark
+    }
+
     LaunchedEffect(sessionSnapshot.status) {
-        val currentRoute = navController.currentDestination?.route
+        val route = navController.currentDestination?.route
         when (sessionSnapshot.status) {
             SessionStatus.RUNNING -> {
-                if (currentRoute != Routes.FOCUS && currentRoute != Routes.PERMISSIONS) {
+                if (route != Routes.FOCUS && route != Routes.PERMISSIONS) {
                     navController.navigate(Routes.FOCUS) {
                         popUpTo(0) { inclusive = true }
                         launchSingleTop = true
@@ -118,7 +144,7 @@ private fun SettleAppRoot(viewModel: SettleViewModel) {
                 }
             }
             SessionStatus.COMPLETED -> {
-                if (currentRoute != Routes.COMPLETE) {
+                if (route != Routes.COMPLETE) {
                     navController.navigate(Routes.COMPLETE) {
                         popUpTo(0) { inclusive = true }
                         launchSingleTop = true
@@ -126,7 +152,7 @@ private fun SettleAppRoot(viewModel: SettleViewModel) {
                 }
             }
             SessionStatus.IDLE -> {
-                if (currentRoute == Routes.FOCUS || currentRoute == Routes.COMPLETE) {
+                if (route == Routes.FOCUS || route == Routes.COMPLETE) {
                     navController.navigate(Routes.HOME) {
                         popUpTo(0) { inclusive = true }
                         launchSingleTop = true
@@ -154,6 +180,7 @@ private fun SettleAppRoot(viewModel: SettleViewModel) {
                 },
                 onOpenPermissions = { navController.navigate(Routes.PERMISSIONS) },
                 onOpenHistory = { navController.navigate(Routes.HISTORY) },
+                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 onStartFocus = { viewModel.startFocus() }
             )
         }
@@ -168,6 +195,31 @@ private fun SettleAppRoot(viewModel: SettleViewModel) {
                     viewModel.updateWhitelist(selected)
                     navController.popBackStack()
                 }
+            )
+        }
+
+        composable(Routes.SETTINGS) {
+            SettingsScreen(
+                currentTheme = appColorTheme,
+                currentBackdrop = backdrop,
+                customBackdropPath = customBackdropPath,
+                keepScreenOn = keepScreenOn,
+                vibrateOnComplete = vibrateOnComplete,
+                remainingEarlyExits = remainingEarlyExits,
+                whitelistCount = savedWhitelist.size,
+                permissionHealth = permissionHealth,
+                onSelectTheme = { viewModel.selectAppColorTheme(it) },
+                onSelectBackdrop = { viewModel.selectBackdrop(it) },
+                onPickCustomBackdrop = { uri -> viewModel.saveCustomBackdropFromUri(uri) },
+                onClearCustomBackdrop = { viewModel.clearCustomBackdrop() },
+                onToggleKeepScreenOn = { viewModel.setKeepScreenOn(it) },
+                onToggleVibrateOnComplete = { viewModel.setVibrateOnComplete(it) },
+                onOpenAppPicker = {
+                    viewModel.refreshInstalledApps(force = false)
+                    navController.navigate(Routes.PICKER)
+                },
+                onOpenPermissions = { navController.navigate(Routes.PERMISSIONS) },
+                onBack = { navController.popBackStack() }
             )
         }
 
@@ -196,12 +248,13 @@ private fun SettleAppRoot(viewModel: SettleViewModel) {
                 whitelistedApps = sessionApps,
                 backdrop = backdrop,
                 customBackdropPath = customBackdropPath,
+                keepScreenOn = keepScreenOn,
                 remainingEarlyExits = remainingEarlyExits,
                 accessibilityHealthy = permissionHealth.accessibilityEnabled,
-                blockedBannerLabel = blockedBannerLabel,
+                noticeMessage = focusNoticeMessage,
                 onLaunchApp = { pkg -> viewModel.launchWhitelistedApp(pkg) },
                 onSelectBackdrop = { viewModel.selectBackdrop(it) },
-                onPickCustomBackdrop = { uri -> viewModel.saveCustomBackdropFromUri(uri) },
+                onShowNotice = { msg -> viewModel.showFocusNotice(msg) },
                 onRequestEarlyExit = {
                     viewModel.requestEarlyExit { /* status transitions to IDLE automatically */ }
                 },

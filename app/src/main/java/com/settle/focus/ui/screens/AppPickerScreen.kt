@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -55,6 +54,7 @@ fun AppPickerScreen(
     onBack: () -> Unit,
     onSave: (Set<String>) -> Unit
 ) {
+    val palette = SettleColors.current
     var searchQuery by remember { mutableStateOf("") }
     var draftSelection by remember(initialSelected) { mutableStateOf(initialSelected) }
 
@@ -67,18 +67,16 @@ fun AppPickerScreen(
                 it.label.lowercase().contains(query) || it.packageName.lowercase().contains(query)
             }
         }
-        // 已选应用置顶，其余保持名称排序
         filtered.sortedByDescending { it.packageName in draftSelection }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SettleColors.PaperBg)
+            .background(palette.bg)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // 顶栏
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -91,33 +89,32 @@ fun AppPickerScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                         contentDescription = "返回",
-                        tint = SettleColors.InkPrimary
+                        tint = palette.inkPrimary
                     )
                 }
                 Text(
                     text = "允许使用的应用",
                     style = MaterialTheme.typography.titleMedium,
-                    color = SettleColors.InkPrimary
+                    color = palette.inkPrimary
                 )
             }
 
             if (draftSelection.isNotEmpty()) {
                 TextButton(onClick = { draftSelection = emptySet() }) {
-                    Text("一键清空", color = SettleColors.InkSecondary)
+                    Text("一键清空", color = palette.inkSecondary)
                 }
             }
         }
 
-        // 搜索框
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("搜索学习应用名称", color = SettleColors.InkTertiary) },
+            placeholder = { Text("搜索学习应用名称", color = palette.inkTertiary) },
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Outlined.Search,
                     contentDescription = null,
-                    tint = SettleColors.InkTertiary
+                    tint = palette.inkTertiary
                 )
             },
             trailingIcon = {
@@ -126,7 +123,7 @@ fun AppPickerScreen(
                         Icon(
                             imageVector = Icons.Outlined.Close,
                             contentDescription = "清除搜索",
-                            tint = SettleColors.InkSecondary
+                            tint = palette.inkSecondary
                         )
                     }
                 }
@@ -134,10 +131,12 @@ fun AppPickerScreen(
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = SettleColors.SurfacePure,
-                unfocusedContainerColor = SettleColors.SurfacePure,
-                focusedBorderColor = SettleColors.InkPrimary,
-                unfocusedBorderColor = SettleColors.Hairline
+                focusedContainerColor = palette.surface,
+                unfocusedContainerColor = palette.surface,
+                focusedBorderColor = palette.inkPrimary,
+                unfocusedBorderColor = palette.hairline,
+                focusedTextColor = palette.inkPrimary,
+                unfocusedTextColor = palette.inkPrimary
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -156,30 +155,29 @@ fun AppPickerScreen(
             Text(
                 text = "已选 ${draftSelection.size} 个（不设上限，自动记忆）",
                 style = MaterialTheme.typography.bodySmall,
-                color = SettleColors.InkSecondary
+                color = palette.inkSecondary
             )
             Text(
                 text = "共 ${installedApps.size} 个应用",
                 style = MaterialTheme.typography.bodySmall,
-                color = SettleColors.InkTertiary
+                color = palette.inkTertiary
             )
         }
 
         Spacer(modifier = Modifier.height(6.dp))
-        HorizontalDivider(color = SettleColors.Hairline, thickness = 0.8.dp)
+        HorizontalDivider(color = palette.hairline, thickness = 0.8.dp)
 
-        // 应用列表
         Box(modifier = Modifier.weight(1f)) {
             if (isLoading && installedApps.isEmpty()) {
                 CircularProgressIndicator(
-                    color = SettleColors.InkPrimary,
+                    color = palette.inkPrimary,
                     modifier = Modifier.align(Alignment.Center)
                 )
             } else if (displayedApps.isEmpty()) {
                 Text(
                     text = "未找到匹配的应用",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = SettleColors.InkSecondary,
+                    color = palette.inkSecondary,
                     modifier = Modifier.align(Alignment.Center)
                 )
             } else {
@@ -210,7 +208,7 @@ fun AppPickerScreen(
                                 Text(
                                     text = appInfo.label,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = SettleColors.InkPrimary,
+                                    color = palette.inkPrimary,
                                     maxLines = 1
                                 )
                             }
@@ -224,14 +222,14 @@ fun AppPickerScreen(
                                     }
                                 },
                                 colors = CheckboxDefaults.colors(
-                                    checkedColor = SettleColors.AccentDark,
-                                    uncheckedColor = SettleColors.InkTertiary,
-                                    checkmarkColor = SettleColors.AccentOnDark
+                                    checkedColor = palette.accent,
+                                    uncheckedColor = palette.inkTertiary,
+                                    checkmarkColor = palette.onAccent
                                 )
                             )
                         }
                         HorizontalDivider(
-                            color = SettleColors.Hairline.copy(alpha = 0.6f),
+                            color = palette.hairline.copy(alpha = 0.6f),
                             thickness = 0.5.dp,
                             modifier = Modifier.padding(start = 74.dp, end = 20.dp)
                         )
@@ -240,19 +238,18 @@ fun AppPickerScreen(
             }
         }
 
-        // 底部固定完成栏
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(SettleColors.PaperBg)
+                .background(palette.bg)
                 .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
             Button(
                 onClick = { onSave(draftSelection) },
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = SettleColors.AccentDark,
-                    contentColor = SettleColors.AccentOnDark
+                    containerColor = palette.accent,
+                    contentColor = palette.onAccent
                 ),
                 modifier = Modifier
                     .fillMaxWidth()

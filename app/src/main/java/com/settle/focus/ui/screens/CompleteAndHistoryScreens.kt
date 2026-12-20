@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -49,12 +48,13 @@ fun FocusCompleteScreen(
     completedDurationMs: Long,
     onDone: () -> Unit
 ) {
+    val palette = SettleColors.current
     val minutes = (completedDurationMs / 60_000L).coerceAtLeast(1L)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SettleColors.PaperBg)
+            .background(palette.bg)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 28.dp, vertical = 24.dp),
@@ -69,12 +69,12 @@ fun FocusCompleteScreen(
                 modifier = Modifier
                     .size(64.dp)
                     .clip(CircleShape)
-                    .background(SettleColors.StatusReadyBg)
+                    .background(palette.statusReadyBg)
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Check,
                     contentDescription = "专注完成",
-                    tint = SettleColors.StatusReady,
+                    tint = palette.statusReady,
                     modifier = Modifier.size(32.dp)
                 )
             }
@@ -84,7 +84,7 @@ fun FocusCompleteScreen(
             Text(
                 text = "已完成 $minutes 分钟专注",
                 style = MaterialTheme.typography.headlineMedium,
-                color = SettleColors.InkPrimary,
+                color = palette.inkPrimary,
                 textAlign = TextAlign.Center
             )
 
@@ -93,7 +93,7 @@ fun FocusCompleteScreen(
             Text(
                 text = "所有应用已自动恢复正常使用",
                 style = MaterialTheme.typography.bodyMedium,
-                color = SettleColors.InkSecondary,
+                color = palette.inkSecondary,
                 textAlign = TextAlign.Center
             )
         }
@@ -102,8 +102,8 @@ fun FocusCompleteScreen(
             onClick = onDone,
             shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = SettleColors.AccentDark,
-                contentColor = SettleColors.AccentOnDark
+                containerColor = palette.accent,
+                contentColor = palette.onAccent
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -119,12 +119,13 @@ fun HistoryScreen(
     records: List<FocusHistoryEntity>,
     onBack: () -> Unit
 ) {
+    val palette = SettleColors.current
     val dateFormatter = remember { SimpleDateFormat("MM月dd日 HH:mm", Locale.getDefault()) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SettleColors.PaperBg)
+            .background(palette.bg)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -138,17 +139,17 @@ fun HistoryScreen(
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                     contentDescription = "返回",
-                    tint = SettleColors.InkPrimary
+                    tint = palette.inkPrimary
                 )
             }
             Text(
                 text = "专注记录",
                 style = MaterialTheme.typography.titleMedium,
-                color = SettleColors.InkPrimary
+                color = palette.inkPrimary
             )
         }
 
-        HorizontalDivider(color = SettleColors.Hairline, thickness = 0.8.dp)
+        HorizontalDivider(color = palette.hairline, thickness = 0.8.dp)
 
         if (records.isEmpty()) {
             Box(
@@ -158,7 +159,7 @@ fun HistoryScreen(
                 Text(
                     text = "还没有专注记录，开始你的第一次专注吧",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = SettleColors.InkSecondary
+                    color = palette.inkSecondary
                 )
             }
         } else {
@@ -173,8 +174,8 @@ fun HistoryScreen(
                     val plannedMin = (item.plannedDurationMs / 60_000L).coerceAtLeast(1L)
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = SettleColors.SurfacePure,
-                        border = BorderStroke(1.dp, SettleColors.Hairline),
+                        color = palette.surface,
+                        border = BorderStroke(1.dp, palette.hairline),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -188,24 +189,24 @@ fun HistoryScreen(
                                 Text(
                                     text = "$actualMin 分钟专注",
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = SettleColors.InkPrimary
+                                    color = palette.inkPrimary
                                 )
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Text(
                                     text = dateFormatter.format(Date(item.endedAtWallMs)),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = SettleColors.InkTertiary
+                                    color = palette.inkTertiary
                                 )
                             }
 
                             Surface(
                                 shape = CircleShape,
-                                color = if (item.completedNormally) SettleColors.StatusReadyBg else SettleColors.StatusWarnBg
+                                color = if (item.completedNormally) palette.statusReadyBg else palette.statusWarnBg
                             ) {
                                 Text(
                                     text = if (item.completedNormally) "已完成" else "提前结束 / ${plannedMin}m",
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                    color = if (item.completedNormally) SettleColors.StatusReady else SettleColors.StatusWarn,
+                                    color = if (item.completedNormally) palette.statusReady else palette.statusWarn,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                 )
                             }

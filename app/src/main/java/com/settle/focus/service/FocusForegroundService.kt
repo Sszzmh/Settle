@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -29,7 +30,8 @@ import kotlinx.coroutines.launch
 /**
  * specialUse 前台专注服务：
  * 1. 维护零耗电的 SystemUI 原生 Chronometer 倒计时通知。
- * 2. 动态监听 ACTION_USER_PRESENT（解开锁屏广播）：解锁瞬间自动拉起 Settle 倒计时页。
+ * 2. 动态监听 ACTION_USER_PRESENT（解开锁屏广播）：解锁瞬间自动拉起 Settle 倒计时页；
+ *    但若当前处于系统来电或微信/QQ 音视频通话中，则绝不强拉遮挡通话。
  * 3. 提供倒计时协程兜底，即使精准闹钟权限未授予也能在到期时准时自动结单。
  */
 class FocusForegroundService : Service() {
@@ -37,7 +39,6 @@ class FocusForegroundService : Service() {
     companion object {
         const val ACTION_START = "com.settle.focus.action.START_FOCUS"
         const val ACTION_STOP = "com.settle.focus.action.STOP_FOCUS"
-        const val ACTION_REFRESH = "com.settle.focus.action.REFRESH_NOTIFICATION"
 
         private const val CHANNEL_TIMER_ID = "settle_focus_timer"
         private const val CHANNEL_DONE_ID = "settle_focus_done"
@@ -145,10 +146,20 @@ class FocusForegroundService : Service() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != Intent.ACTION_USER_PRESENT) return
             val app = application as SettleApplication
-            if (app.sessionManager.isFocusActive()) {
-                bringFocusScreenToFront(context)
-            }
+            if (!app.sessionManager.isFocusActive()) return
+            // 正在响铃、系统通话或微信/QQ 音视频通话时，不抢占通话界面
+            if (isPhoneOrVoipCallActive(context)) return
+            bringFocusScreenToFront(context)
         }
+    }
+
+    private fun isPhoneOrVoipCallActive(context: Context): Boolean {
+        if (FocusAccessibilityService.isCurrentlyInVoipCall()) return true
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        val mode = audioManager.mode
+        return mode == AudioManager.MODE_RINGTONE ||
+            mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION
     }
 
     override fun onCreate() {
@@ -200,10 +211,7 @@ class FocusForegroundService : Service() {
                     stopSelf()
                     break
                 }
-                val nextCheckDelay = when {
-                    remaining <= 15_000L -> 1_000L
-                    else -> 5_000L
-                }
+                val nextCheckDelay = if (remaining <= 15_000L) 1_000L else 5_000L
                 delay(nextCheckDelay)
             }
         }

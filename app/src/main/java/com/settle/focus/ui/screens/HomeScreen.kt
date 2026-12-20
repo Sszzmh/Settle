@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
@@ -47,6 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -70,12 +73,28 @@ fun HomeScreen(
     onOpenAppPicker: () -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenSettings: () -> Unit,
     onStartFocus: () -> Unit
 ) {
+    val palette = SettleColors.current
     var showCustomDurationDialog by remember { mutableStateOf(false) }
 
     val whitelistedApps = remember(installedApps, savedWhitelist) {
         installedApps.filter { it.packageName in savedWhitelist }
+    }
+
+    // 暗黑主题下将白底黑线 Logo 反色为黑底白线，保持极致和谐
+    val invertColorFilter = remember {
+        ColorFilter.colorMatrix(
+            ColorMatrix(
+                floatArrayOf(
+                    -1f, 0f, 0f, 0f, 255f,
+                    0f, -1f, 0f, 0f, 255f,
+                    0f, 0f, -1f, 0f, 255f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        )
     }
 
     val presetMinutes = listOf(25, 45, 60, 90)
@@ -84,12 +103,12 @@ fun HomeScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SettleColors.PaperBg)
+            .background(palette.bg)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 24.dp, vertical = 16.dp)
     ) {
-        // 顶部栏：Settle 品牌标识 + 权限状态 + 历史记录
+        // 顶部栏：Settle 品牌标识 + 权限状态 + 历史 + 设置
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -100,6 +119,7 @@ fun HomeScreen(
                     painter = painterResource(id = R.drawable.brand_settle_mark),
                     contentDescription = "Settle",
                     contentScale = ContentScale.Crop,
+                    colorFilter = if (palette.isDark) invertColorFilter else null,
                     modifier = Modifier
                         .size(34.dp)
                         .clip(RoundedCornerShape(8.dp))
@@ -111,18 +131,18 @@ fun HomeScreen(
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = (-0.5).sp
                     ),
-                    color = SettleColors.InkPrimary
+                    color = palette.inkPrimary
                 )
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
                     shape = CircleShape,
-                    color = if (permissionHealth.coreReady) SettleColors.StatusReadyBg else SettleColors.StatusWarnBg,
+                    color = if (permissionHealth.coreReady) palette.statusReadyBg else palette.statusWarnBg,
                     modifier = Modifier.clickable(onClick = onOpenPermissions)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
@@ -130,25 +150,32 @@ fun HomeScreen(
                                 .size(7.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (permissionHealth.coreReady) SettleColors.StatusReady
-                                    else SettleColors.StatusWarn
+                                    if (permissionHealth.coreReady) palette.statusReady
+                                    else palette.statusWarn
                                 )
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (permissionHealth.coreReady) "守护就绪" else "需配置权限",
+                            text = if (permissionHealth.coreReady) "就绪" else "权限",
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                            color = if (permissionHealth.coreReady) SettleColors.StatusReady else SettleColors.StatusWarn
+                            color = if (permissionHealth.coreReady) palette.statusReady else palette.statusWarn
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(4.dp))
                 IconButton(onClick = onOpenHistory) {
                     Icon(
                         imageVector = Icons.Outlined.History,
                         contentDescription = "专注记录",
-                        tint = SettleColors.InkPrimary
+                        tint = palette.inkPrimary
+                    )
+                }
+
+                IconButton(onClick = onOpenSettings) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = "设置",
+                        tint = palette.inkPrimary
                     )
                 }
             }
@@ -174,13 +201,13 @@ fun HomeScreen(
                         fontSize = 84.sp,
                         fontWeight = FontWeight.Light
                     ),
-                    color = SettleColors.InkPrimary
+                    color = palette.inkPrimary
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "分钟",
                     style = MaterialTheme.typography.titleMedium,
-                    color = SettleColors.InkSecondary,
+                    color = palette.inkSecondary,
                     modifier = Modifier.padding(bottom = 16.dp)
                 )
             }
@@ -189,22 +216,22 @@ fun HomeScreen(
                 Text(
                     text = "今日已专注 $todayMinutes 分钟",
                     style = MaterialTheme.typography.bodySmall,
-                    color = SettleColors.InkTertiary
+                    color = palette.inkTertiary
                 )
             }
 
             Spacer(modifier = Modifier.height(24.dp))
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 presetMinutes.forEach { mins ->
                     val selected = selectedMinutes == mins
                     Surface(
                         shape = CircleShape,
-                        color = if (selected) SettleColors.AccentDark else SettleColors.SurfacePure,
-                        border = if (selected) null else BorderStroke(1.dp, SettleColors.Hairline),
+                        color = if (selected) palette.accent else palette.surface,
+                        border = if (selected) null else BorderStroke(1.dp, palette.hairline),
                         modifier = Modifier.clickable { onSelectMinutes(mins) }
                     ) {
                         Text(
@@ -212,8 +239,8 @@ fun HomeScreen(
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
                             ),
-                            color = if (selected) SettleColors.AccentOnDark else SettleColors.InkPrimary,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                            color = if (selected) palette.onAccent else palette.inkPrimary,
+                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp)
                         )
                     }
                 }
@@ -221,25 +248,25 @@ fun HomeScreen(
                 val isCustom = selectedMinutes !in presetMinutes
                 Surface(
                     shape = CircleShape,
-                    color = if (isCustom) SettleColors.AccentDark else SettleColors.SurfacePure,
-                    border = if (isCustom) null else BorderStroke(1.dp, SettleColors.Hairline),
+                    color = if (isCustom) palette.accent else palette.surface,
+                    border = if (isCustom) null else BorderStroke(1.dp, palette.hairline),
                     modifier = Modifier.clickable { showCustomDurationDialog = true }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Tune,
                             contentDescription = "自定义时长",
-                            tint = if (isCustom) SettleColors.AccentOnDark else SettleColors.InkSecondary,
+                            tint = if (isCustom) palette.onAccent else palette.inkSecondary,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "自定义",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (isCustom) SettleColors.AccentOnDark else SettleColors.InkPrimary
+                            color = if (isCustom) palette.onAccent else palette.inkPrimary
                         )
                     }
                 }
@@ -248,11 +275,11 @@ fun HomeScreen(
 
         Spacer(modifier = Modifier.weight(0.9f))
 
-        // 中下部核心 2：允许使用的应用白名单（记忆上次选择、随时修改、无上限）
+        // 中下部核心 2：允许使用的应用白名单
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = SettleColors.SurfacePure,
-            border = BorderStroke(1.dp, SettleColors.Hairline),
+            color = palette.surface,
+            border = BorderStroke(1.dp, palette.hairline),
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onOpenAppPicker)
@@ -266,18 +293,18 @@ fun HomeScreen(
                     Text(
                         text = "允许使用的应用",
                         style = MaterialTheme.typography.titleMedium,
-                        color = SettleColors.InkPrimary
+                        color = palette.inkPrimary
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = if (savedWhitelist.isEmpty()) "去选择" else "已选 ${savedWhitelist.size} 个",
                             style = MaterialTheme.typography.bodySmall,
-                            color = SettleColors.InkSecondary
+                            color = palette.inkSecondary
                         )
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                             contentDescription = "编辑白名单",
-                            tint = SettleColors.InkTertiary,
+                            tint = palette.inkTertiary,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -289,7 +316,7 @@ fun HomeScreen(
                     Text(
                         text = "未勾选学习应用时，专注期间仅保留倒计时界面（纯离线自习）。点击此处可随时添加不限数量的白名单应用。",
                         style = MaterialTheme.typography.bodySmall,
-                        color = SettleColors.InkSecondary
+                        color = palette.inkSecondary
                     )
                 } else {
                     LazyRow(
@@ -311,12 +338,12 @@ fun HomeScreen(
                                     modifier = Modifier
                                         .size(38.dp)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(SettleColors.SurfaceMuted)
+                                        .background(palette.surfaceMuted)
                                 ) {
                                     Text(
                                         text = "+${whitelistedApps.size - 8}",
                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                        color = SettleColors.InkSecondary
+                                        color = palette.inkSecondary
                                     )
                                 }
                             }
@@ -325,21 +352,21 @@ fun HomeScreen(
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
-                HorizontalDivider(color = SettleColors.Hairline, thickness = 0.8.dp)
+                HorizontalDivider(color = palette.hairline, thickness = 0.8.dp)
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Outlined.Shield,
                         contentDescription = null,
-                        tint = SettleColors.InkTertiary,
+                        tint = palette.inkTertiary,
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "系统电话、微信/QQ 音视频来电与输入法始终畅通",
                         style = MaterialTheme.typography.bodySmall,
-                        color = SettleColors.InkTertiary
+                        color = palette.inkTertiary
                     )
                 }
             }
@@ -358,8 +385,8 @@ fun HomeScreen(
             },
             shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = SettleColors.AccentDark,
-                contentColor = SettleColors.AccentOnDark
+                containerColor = palette.accent,
+                contentColor = palette.onAccent
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -390,47 +417,46 @@ private fun CustomDurationDialog(
     onDismiss: () -> Unit,
     onConfirm: (Int) -> Unit
 ) {
+    val palette = SettleColors.current
     var inputText by remember { mutableStateOf(initialMinutes.toString()) }
     val parsed = inputText.toIntOrNull()
     val valid = parsed != null && parsed in 1..360
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SettleColors.SurfacePure,
+        containerColor = palette.surface,
         title = {
             Text(
                 text = "自定义专注时长",
                 style = MaterialTheme.typography.titleMedium,
-                color = SettleColors.InkPrimary
+                color = palette.inkPrimary
             )
         },
         text = {
-            Column {
-                OutlinedTextField(
-                    value = inputText,
-                    onValueChange = { value ->
-                        if (value.all { it.isDigit() } && value.length <= 3) {
-                            inputText = value
-                        }
-                    },
-                    singleLine = true,
-                    label = { Text("时长（1 - 360 分钟）") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+            OutlinedTextField(
+                value = inputText,
+                onValueChange = { value ->
+                    if (value.all { it.isDigit() } && value.length <= 3) {
+                        inputText = value
+                    }
+                },
+                singleLine = true,
+                label = { Text("时长（1 - 360 分钟）") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth()
+            )
         },
         confirmButton = {
             TextButton(
                 enabled = valid,
                 onClick = { parsed?.let(onConfirm) }
             ) {
-                Text("确定", color = if (valid) SettleColors.InkPrimary else SettleColors.InkTertiary)
+                Text("确定", color = if (valid) palette.inkPrimary else palette.inkTertiary)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("取消", color = SettleColors.InkSecondary)
+                Text("取消", color = palette.inkSecondary)
             }
         }
     )
