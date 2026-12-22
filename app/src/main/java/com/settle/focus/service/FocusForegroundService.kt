@@ -18,21 +18,21 @@ import androidx.core.app.NotificationManagerCompat
 import com.settle.focus.MainActivity
 import com.settle.focus.R
 import com.settle.focus.SettleApplication
+import com.settle.focus.domain.SessionStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * specialUse 前台专注服务：
- * 1. 维护零耗电的 SystemUI 原生 Chronometer 倒计时通知。
- * 2. 动态监听 ACTION_USER_PRESENT（解开锁屏广播）：解锁瞬间自动拉起 Settle 倒计时页；
- *    但若当前处于系统来电或微信/QQ 音视频通话中，则绝不强拉遮挡通话。
- * 3. 提供倒计时协程兜底，即使精准闹钟权限未授予也能在到期时准时自动结单。
+ * specialUse 前台专注服务（v2.0 单次精准挂起版）：
+ * 1. 先进入 startForeground() 满足 Android 14/15 5s 契约，再等待 DataStore 初始化屏障，
+ *    根除进程重建时异步读取未完成导致服务误判 IDLE 自杀的保活断裂 Bug；
+ * 2. 彻底取消 5s/1s 轮询，改用单次精准 delay(remainingMs)（45min 从 550 次唤醒降至 1 次）；
+ * 3. 解锁拉起逻辑仅在无障碍服务断连时作为降级兜底，避免与 FocusAccessibilityService 双发竞态。
  */
 class FocusForegroundService : Service() {
 
@@ -139,15 +139,17 @@ class FocusForegroundService : Service() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var watchdogJob: Job? = null
+    private var completionJob: Job? = null
     private var unlockReceiverRegistered = false
 
     private val unlockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != Intent.ACTION_USER_PRESENT) return
+            // 无障碍服务存活时由其统一原子处理护盾与拉起，避免双发 startActivity 抢跑
+            if (FocusAccessibilityService.isServiceConnected) return
+
             val app = application as SettleApplication
             if (!app.sessionManager.isFocusActive()) return
-            // 正在响铃、系统通话或微信/QQ 音视频通话时，不抢占通话界面
             if (isPhoneOrVoipCallActive(context)) return
             bringFocusScreenToFront(context)
         }
@@ -169,51 +171,54 @@ class FocusForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
+        if (intent?.action == ACTION_STOP) {
+            completionJob?.cancel()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val app = application as SettleApplication
+        val immediateRemaining = app.sessionManager.computeRemainingMs()
+        // 立刻进入前台满足 Android 14/15 5s 契约，避免等待 DataStore 期间触发 ForegroundServiceDidNotStartInTimeException
+        promoteToForeground(immediateRemaining)
+
+        completionJob?.cancel()
+        completionJob = serviceScope.launch {
+            val snap = app.sessionManager.awaitInitializedSnapshot()
+            val remaining = app.sessionManager.computeRemainingMs(snap)
+            if (snap.status != SessionStatus.RUNNING || remaining <= 0L) {
+                if (snap.status == SessionStatus.RUNNING) {
+                    app.sessionManager.completeIfExpiredOrForce(forceComplete = false)
+                }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
-                return START_NOT_STICKY
+                return@launch
             }
-            else -> {
-                val app = application as SettleApplication
-                val remaining = app.sessionManager.computeRemainingMs()
-                if (!app.sessionManager.isFocusActive() || remaining <= 0L) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-                val notification = buildCountdownNotification(this, remaining)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    startForeground(
-                        NOTIFICATION_TIMER_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                    )
-                } else {
-                    startForeground(NOTIFICATION_TIMER_ID, notification)
-                }
-                startCompletionWatchdog()
-            }
+
+            // 以真实持久化快照校正通知栏 Chronometer 终点
+            refreshNotification(this@FocusForegroundService, remaining)
+
+            // 单次精准挂起直到到期（零周期轮询）
+            delay(remaining)
+            app.sessionManager.completeIfExpiredOrForce(forceComplete = false)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
         }
+
         return START_STICKY
     }
 
-    private fun startCompletionWatchdog() {
-        watchdogJob?.cancel()
-        watchdogJob = serviceScope.launch {
-            val app = application as SettleApplication
-            while (isActive) {
-                val remaining = app.sessionManager.computeRemainingMs()
-                if (!app.sessionManager.isFocusActive() || remaining <= 1000L) {
-                    app.sessionManager.completeIfExpiredOrForce(forceComplete = false)
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                    break
-                }
-                val nextCheckDelay = if (remaining <= 15_000L) 1_000L else 5_000L
-                delay(nextCheckDelay)
-            }
+    private fun promoteToForeground(remainingMs: Long) {
+        val notification = buildCountdownNotification(this, remainingMs)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_TIMER_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_TIMER_ID, notification)
         }
     }
 
@@ -238,13 +243,11 @@ class FocusForegroundService : Service() {
             )
             putExtra(MainActivity.EXTRA_FROM_UNLOCK_OR_GUARD, true)
         }
-        runCatching {
-            context.startActivity(intent)
-        }
+        runCatching { context.startActivity(intent) }
     }
 
     override fun onDestroy() {
-        watchdogJob?.cancel()
+        completionJob?.cancel()
         serviceScope.cancel()
         if (unlockReceiverRegistered) {
             runCatching { unregisterReceiver(unlockReceiver) }

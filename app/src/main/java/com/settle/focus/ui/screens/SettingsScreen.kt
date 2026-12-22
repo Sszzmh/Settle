@@ -5,7 +5,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,12 +26,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,24 +35,29 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.settle.focus.BuildConfig
 import com.settle.focus.R
 import com.settle.focus.data.SessionPreferences
 import com.settle.focus.domain.AppColorTheme
 import com.settle.focus.domain.FocusBackdrop
 import com.settle.focus.domain.PermissionHealth
+import com.settle.focus.ui.components.AsyncSampledFileImage
+import com.settle.focus.ui.components.AsyncSampledResourceImage
+import com.settle.focus.ui.components.SettleIcons
 import com.settle.focus.ui.theme.SettleColors
 import com.settle.focus.ui.theme.paletteFor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
@@ -83,7 +81,15 @@ fun SettingsScreen(
     onBack: () -> Unit
 ) {
     val palette = SettleColors.current
-    val customFile = customBackdropPath?.let { File(it) }?.takeIf { it.exists() }
+
+    // 异步检测自定义壁纸文件存在性，避免重组主线程 File.exists()
+    val hasCustomFile by produceState(initialValue = !customBackdropPath.isNullOrBlank(), key1 = customBackdropPath) {
+        value = if (customBackdropPath.isNullOrBlank()) {
+            false
+        } else {
+            withContext(Dispatchers.IO) { File(customBackdropPath).exists() }
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -109,7 +115,7 @@ fun SettingsScreen(
         ) {
             IconButton(onClick = onBack) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                    imageVector = SettleIcons.ArrowBack,
                     contentDescription = "返回",
                     tint = palette.inkPrimary
                 )
@@ -157,7 +163,6 @@ fun SettingsScreen(
                                 modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                // 双色预览圆环（底色 + 主墨色）
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
@@ -188,7 +193,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. 专注倒计时壁纸（内置 4 套 + 自定义相册壁纸）
+            // 2. 专注倒计时壁纸（内置 4 套按缩略图采样异步加载 + 自定义相册壁纸）
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -207,12 +212,14 @@ fun SettingsScreen(
                     )
                 }
 
-                val builtins = listOf(
-                    FocusBackdrop.SLATE,
-                    FocusBackdrop.ARCHITECTURE,
-                    FocusBackdrop.MIST,
-                    FocusBackdrop.WARM_STONE
-                )
+                val builtins = remember {
+                    listOf(
+                        FocusBackdrop.SLATE,
+                        FocusBackdrop.ARCHITECTURE,
+                        FocusBackdrop.MIST,
+                        FocusBackdrop.WARM_STONE
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -238,22 +245,28 @@ fun SettingsScreen(
                                     )
                             ) {
                                 when (option) {
-                                    FocusBackdrop.SLATE -> Image(
-                                        painter = painterResource(id = R.drawable.backdrop_slate),
+                                    FocusBackdrop.SLATE -> AsyncSampledResourceImage(
+                                        resId = R.drawable.backdrop_slate,
+                                        reqWidth = 220,
+                                        reqHeight = 320,
                                         contentDescription = option.title,
-                                        contentScale = ContentScale.Crop,
+                                        placeholderColor = Color(0xFF141517),
                                         modifier = Modifier.fillMaxSize()
                                     )
-                                    FocusBackdrop.ARCHITECTURE -> Image(
-                                        painter = painterResource(id = R.drawable.backdrop_architecture),
+                                    FocusBackdrop.ARCHITECTURE -> AsyncSampledResourceImage(
+                                        resId = R.drawable.backdrop_architecture,
+                                        reqWidth = 220,
+                                        reqHeight = 320,
                                         contentDescription = option.title,
-                                        contentScale = ContentScale.Crop,
+                                        placeholderColor = Color(0xFF1A1B1E),
                                         modifier = Modifier.fillMaxSize()
                                     )
-                                    FocusBackdrop.MIST -> Image(
-                                        painter = painterResource(id = R.drawable.backdrop_mist),
+                                    FocusBackdrop.MIST -> AsyncSampledResourceImage(
+                                        resId = R.drawable.backdrop_mist,
+                                        reqWidth = 220,
+                                        reqHeight = 320,
                                         contentDescription = option.title,
-                                        contentScale = ContentScale.Crop,
+                                        placeholderColor = Color(0xFF1E2226),
                                         modifier = Modifier.fillMaxSize()
                                     )
                                     else -> Box(
@@ -274,7 +287,7 @@ fun SettingsScreen(
                                             .background(palette.accent)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.Check,
+                                            imageVector = SettleIcons.Check,
                                             contentDescription = "已选",
                                             tint = palette.onAccent,
                                             modifier = Modifier.size(13.dp)
@@ -316,11 +329,12 @@ fun SettingsScreen(
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (customFile != null) {
-                            AsyncImage(
-                                model = customFile,
+                        if (hasCustomFile && !customBackdropPath.isNullOrBlank()) {
+                            AsyncSampledFileImage(
+                                path = customBackdropPath,
+                                reqWidth = 144,
+                                reqHeight = 144,
                                 contentDescription = "自定义壁纸预览",
-                                contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(44.dp)
                                     .clip(RoundedCornerShape(10.dp))
@@ -334,7 +348,7 @@ fun SettingsScreen(
                                     .background(palette.surfaceMuted)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.PhotoLibrary,
+                                    imageVector = SettleIcons.PhotoLibrary,
                                     contentDescription = null,
                                     tint = palette.inkSecondary,
                                     modifier = Modifier.size(20.dp)
@@ -346,7 +360,7 @@ fun SettingsScreen(
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (customFile != null) "更换自定义相册壁纸" else "从手机相册选择自定义壁纸",
+                                text = if (hasCustomFile) "更换自定义相册壁纸" else "从手机相册选择自定义壁纸",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                 color = palette.inkPrimary
                             )
@@ -357,10 +371,10 @@ fun SettingsScreen(
                             )
                         }
 
-                        if (customFile != null) {
+                        if (hasCustomFile) {
                             IconButton(onClick = onClearCustomBackdrop) {
                                 Icon(
-                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    imageVector = SettleIcons.DeleteOutline,
                                     contentDescription = "清除自定义壁纸",
                                     tint = palette.inkTertiary
                                 )
@@ -569,7 +583,7 @@ private fun SettingsNavRow(
             )
             Spacer(modifier = Modifier.width(4.dp))
             Icon(
-                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                imageVector = SettleIcons.KeyboardArrowRight,
                 contentDescription = null,
                 tint = palette.inkTertiary,
                 modifier = Modifier.size(18.dp)

@@ -22,12 +22,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,7 +41,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.layout.ContentScale
@@ -57,18 +50,20 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.settle.focus.R
-import com.settle.focus.domain.InstalledAppInfo
+import com.settle.focus.domain.ImmutableAppList
 import com.settle.focus.domain.PermissionHealth
 import com.settle.focus.ui.components.AppIconImage
+import com.settle.focus.ui.components.SettleIcons
 import com.settle.focus.ui.theme.SettleColors
 
 @Composable
 fun HomeScreen(
     selectedMinutes: Int,
-    savedWhitelist: Set<String>,
-    installedApps: List<InstalledAppInfo>,
+    savedWhitelistCount: Int,
+    whitelistedApps: ImmutableAppList,
     permissionHealth: PermissionHealth,
     todayFocusedMs: Long,
+    isStartingFocus: Boolean,
     onSelectMinutes: (Int) -> Unit,
     onOpenAppPicker: () -> Unit,
     onOpenPermissions: () -> Unit,
@@ -79,11 +74,8 @@ fun HomeScreen(
     val palette = SettleColors.current
     var showCustomDurationDialog by remember { mutableStateOf(false) }
 
-    val whitelistedApps = remember(installedApps, savedWhitelist) {
-        installedApps.filter { it.packageName in savedWhitelist }
-    }
+    val appItems = whitelistedApps.items
 
-    // 暗黑主题下将白底黑线 Logo 反色为黑底白线，保持极致和谐
     val invertColorFilter = remember {
         ColorFilter.colorMatrix(
             ColorMatrix(
@@ -97,7 +89,7 @@ fun HomeScreen(
         )
     }
 
-    val presetMinutes = listOf(25, 45, 60, 90)
+    val presetMinutes = remember { listOf(25, 45, 60, 90) }
     val todayMinutes = (todayFocusedMs / 60_000L).toInt()
 
     Column(
@@ -165,7 +157,7 @@ fun HomeScreen(
 
                 IconButton(onClick = onOpenHistory) {
                     Icon(
-                        imageVector = Icons.Outlined.History,
+                        imageVector = SettleIcons.History,
                         contentDescription = "专注记录",
                         tint = palette.inkPrimary
                     )
@@ -173,7 +165,7 @@ fun HomeScreen(
 
                 IconButton(onClick = onOpenSettings) {
                     Icon(
-                        imageVector = Icons.Outlined.Settings,
+                        imageVector = SettleIcons.Settings,
                         contentDescription = "设置",
                         tint = palette.inkPrimary
                     )
@@ -257,7 +249,7 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Tune,
+                            imageVector = SettleIcons.Tune,
                             contentDescription = "自定义时长",
                             tint = if (isCustom) palette.onAccent else palette.inkSecondary,
                             modifier = Modifier.size(16.dp)
@@ -297,12 +289,12 @@ fun HomeScreen(
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = if (savedWhitelist.isEmpty()) "去选择" else "已选 ${savedWhitelist.size} 个",
+                            text = if (savedWhitelistCount == 0) "去选择" else "已选 $savedWhitelistCount 个",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.inkSecondary
                         )
                         Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            imageVector = SettleIcons.KeyboardArrowRight,
                             contentDescription = "编辑白名单",
                             tint = palette.inkTertiary,
                             modifier = Modifier.size(18.dp)
@@ -312,7 +304,7 @@ fun HomeScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                if (whitelistedApps.isEmpty()) {
+                if (appItems.isEmpty()) {
                     Text(
                         text = "未勾选学习应用时，专注期间仅保留倒计时界面（纯离线自习）。点击此处可随时添加不限数量的白名单应用。",
                         style = MaterialTheme.typography.bodySmall,
@@ -323,15 +315,15 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(whitelistedApps.take(8), key = { it.packageName }) { appInfo ->
+                        items(appItems.take(8), key = { it.packageName }) { appInfo ->
                             AppIconImage(
-                                drawable = appInfo.icon,
+                                packageName = appInfo.packageName,
                                 contentDescription = appInfo.label,
                                 size = 38.dp,
                                 cornerRadius = 10.dp
                             )
                         }
-                        if (whitelistedApps.size > 8) {
+                        if (appItems.size > 8) {
                             item {
                                 Box(
                                     contentAlignment = Alignment.Center,
@@ -341,7 +333,7 @@ fun HomeScreen(
                                         .background(palette.surfaceMuted)
                                 ) {
                                     Text(
-                                        text = "+${whitelistedApps.size - 8}",
+                                        text = "+${appItems.size - 8}",
                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                         color = palette.inkSecondary
                                     )
@@ -357,7 +349,7 @@ fun HomeScreen(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = Icons.Outlined.Shield,
+                        imageVector = SettleIcons.Shield,
                         contentDescription = null,
                         tint = palette.inkTertiary,
                         modifier = Modifier.size(15.dp)
@@ -374,8 +366,9 @@ fun HomeScreen(
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        // 底部核心 3：开始专注按钮
+        // 底部核心 3：开始专注按钮（带防重入锁）
         Button(
+            enabled = !isStartingFocus,
             onClick = {
                 if (permissionHealth.coreReady) {
                     onStartFocus()
@@ -393,7 +386,11 @@ fun HomeScreen(
                 .height(56.dp)
         ) {
             Text(
-                text = if (permissionHealth.coreReady) "开始专注" else "先完成权限配置",
+                text = when {
+                    isStartingFocus -> "正在进入专注…"
+                    permissionHealth.coreReady -> "开始专注"
+                    else -> "先完成权限配置"
+                },
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 16.sp)
             )
         }

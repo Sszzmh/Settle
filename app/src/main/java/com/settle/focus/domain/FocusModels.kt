@@ -1,6 +1,6 @@
 package com.settle.focus.domain
 
-import android.graphics.drawable.Drawable
+import androidx.compose.runtime.Immutable
 
 enum class SessionStatus {
     IDLE,
@@ -20,8 +20,8 @@ enum class AppColorTheme(
     COOL_STONE("cool_stone", "冷石", "极淡冷灰 · 铅墨色", false);
 
     companion object {
-        fun fromKey(key: String?): AppColorTheme =
-            entries.firstOrNull { it.key == key } ?: WARM_PAPER
+        private val byKey = entries.associateBy { it.key }
+        fun fromKey(key: String?): AppColorTheme = byKey[key] ?: WARM_PAPER
     }
 }
 
@@ -38,11 +38,12 @@ enum class FocusBackdrop(
     CUSTOM("custom", "自定义", "相册精选壁纸", true);
 
     companion object {
-        fun fromKey(key: String?): FocusBackdrop =
-            entries.firstOrNull { it.key == key } ?: SLATE
+        private val byKey = entries.associateBy { it.key }
+        fun fromKey(key: String?): FocusBackdrop = byKey[key] ?: SLATE
     }
 }
 
+@Immutable
 data class ActiveSessionSnapshot(
     val status: SessionStatus = SessionStatus.IDLE,
     val sessionId: String = "",
@@ -54,12 +55,48 @@ data class ActiveSessionSnapshot(
     val sessionWhitelist: Set<String> = emptySet(),
     val lastCompletedDurationMs: Long = 0L,
     val lastCompletedWasEarlyExit: Boolean = false
+) {
+    /**
+     * 预计算预计结束的墙钟时间戳，避免在 UI 倒计时刷新期间反复推算与分配格式化对象。
+     */
+    val estimatedEndWallClockMs: Long
+        get() = anchorWallClockMs + remainingAtAnchorMs.coerceAtLeast(0L)
+}
+
+/**
+ * 聚合用户偏好快照：替代原先 8 个独立 SharingStarted.Eagerly DataStore 协程，
+ * 消除每次单字段写入触发的全量流广播放大。
+ */
+@Immutable
+data class UserSettings(
+    val selectedDurationMinutes: Int = 45,
+    val savedWhitelist: Set<String> = emptySet(),
+    val backdrop: FocusBackdrop = FocusBackdrop.SLATE,
+    val customBackdropPath: String? = null,
+    val appColorTheme: AppColorTheme = AppColorTheme.WARM_PAPER,
+    val keepScreenOn: Boolean = false,
+    val vibrateOnComplete: Boolean = true,
+    val remainingEarlyExits: Int = 3,
+    val onboardingDone: Boolean = false
 )
 
+/**
+ * 轻量不可变应用元信息：彻底剥离 android.graphics.drawable.Drawable，
+ * 使模型满足 Compose 强稳定跳过（Skipping），图标转由 AppIconCache 异步按需加载。
+ */
+@Immutable
 data class InstalledAppInfo(
     val packageName: String,
     val label: String,
-    val icon: Drawable? = null
+    val searchKey: String = "${label.lowercase()} ${packageName.lowercase()}"
+)
+
+/**
+ * 不可变列表包装器，保障 Compose 列表参数稳定可跳过重组。
+ */
+@Immutable
+data class ImmutableAppList(
+    val items: List<InstalledAppInfo> = emptyList()
 )
 
 enum class OemBrand(val displayName: String) {
@@ -70,6 +107,7 @@ enum class OemBrand(val displayName: String) {
     OTHER("Android 原生 / 其他机型")
 }
 
+@Immutable
 data class PermissionHealth(
     val accessibilityEnabled: Boolean = false,
     val overlayGranted: Boolean = false,

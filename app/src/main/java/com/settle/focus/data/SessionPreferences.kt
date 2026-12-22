@@ -14,7 +14,9 @@ import com.settle.focus.domain.ActiveSessionSnapshot
 import com.settle.focus.domain.AppColorTheme
 import com.settle.focus.domain.FocusBackdrop
 import com.settle.focus.domain.SessionStatus
+import com.settle.focus.domain.UserSettings
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.time.YearMonth
@@ -52,11 +54,11 @@ class SessionPreferences(private val context: Context) {
 
     private fun currentYearMonthKey(): String = YearMonth.now().toString()
 
-    val sessionSnapshotFlow: Flow<ActiveSessionSnapshot> = context.settleDataStore.data.map { prefs ->
+    private fun mapSnapshot(prefs: Preferences): ActiveSessionSnapshot {
         val status = prefs[KEY_STATUS]?.let {
             runCatching { SessionStatus.valueOf(it) }.getOrDefault(SessionStatus.IDLE)
         } ?: SessionStatus.IDLE
-        ActiveSessionSnapshot(
+        return ActiveSessionSnapshot(
             status = status,
             sessionId = prefs[KEY_SESSION_ID] ?: "",
             totalDurationMs = prefs[KEY_TOTAL_DURATION_MS] ?: (45 * 60_000L),
@@ -70,61 +72,67 @@ class SessionPreferences(private val context: Context) {
         )
     }
 
-    val selectedDurationMinutesFlow: Flow<Int> = context.settleDataStore.data.map { prefs ->
-        prefs[KEY_SELECTED_DURATION_MIN] ?: 45
-    }
+    val sessionSnapshotFlow: Flow<ActiveSessionSnapshot> = context.settleDataStore.data
+        .map(::mapSnapshot)
+        .distinctUntilChanged()
 
-    val savedWhitelistFlow: Flow<Set<String>> = context.settleDataStore.data.map { prefs ->
-        prefs[KEY_SAVED_WHITELIST] ?: emptySet()
-    }
-
-    val backdropFlow: Flow<FocusBackdrop> = context.settleDataStore.data.map { prefs ->
-        FocusBackdrop.fromKey(prefs[KEY_BACKDROP])
-    }
-
-    val customBackdropPathFlow: Flow<String?> = context.settleDataStore.data.map { prefs ->
-        prefs[KEY_CUSTOM_BACKDROP_PATH]
-    }
-
-    val appColorThemeFlow: Flow<AppColorTheme> = context.settleDataStore.data.map { prefs ->
-        AppColorTheme.fromKey(prefs[KEY_APP_COLOR_THEME])
-    }
-
-    val keepScreenOnFlow: Flow<Boolean> = context.settleDataStore.data.map { prefs ->
-        prefs[KEY_KEEP_SCREEN_ON] ?: false
-    }
-
-    val vibrateOnCompleteFlow: Flow<Boolean> = context.settleDataStore.data.map { prefs ->
-        prefs[KEY_VIBRATE_ON_COMPLETE] ?: true
-    }
-
-    val remainingEarlyExitsThisMonthFlow: Flow<Int> = context.settleDataStore.data.map { prefs ->
-        val savedMonth = prefs[KEY_EARLY_EXIT_MONTH]
-        val used = if (savedMonth == currentYearMonthKey()) prefs[KEY_EARLY_EXIT_USED] ?: 0 else 0
-        (MAX_MONTHLY_EARLY_EXITS - used).coerceAtLeast(0)
-    }
-
-    val onboardingDoneFlow: Flow<Boolean> = context.settleDataStore.data.map { prefs ->
-        prefs[KEY_ONBOARDING_DONE] ?: false
-    }
+    val userSettingsFlow: Flow<UserSettings> = context.settleDataStore.data
+        .map { prefs ->
+            val savedMonth = prefs[KEY_EARLY_EXIT_MONTH]
+            val used = if (savedMonth == currentYearMonthKey()) prefs[KEY_EARLY_EXIT_USED] ?: 0 else 0
+            UserSettings(
+                selectedDurationMinutes = prefs[KEY_SELECTED_DURATION_MIN] ?: 45,
+                savedWhitelist = prefs[KEY_SAVED_WHITELIST] ?: emptySet(),
+                backdrop = FocusBackdrop.fromKey(prefs[KEY_BACKDROP]),
+                customBackdropPath = prefs[KEY_CUSTOM_BACKDROP_PATH],
+                appColorTheme = AppColorTheme.fromKey(prefs[KEY_APP_COLOR_THEME]),
+                keepScreenOn = prefs[KEY_KEEP_SCREEN_ON] ?: false,
+                vibrateOnComplete = prefs[KEY_VIBRATE_ON_COMPLETE] ?: true,
+                remainingEarlyExits = (MAX_MONTHLY_EARLY_EXITS - used).coerceAtLeast(0),
+                onboardingDone = prefs[KEY_ONBOARDING_DONE] ?: false
+            )
+        }
+        .distinctUntilChanged()
 
     suspend fun readSnapshotOnce(): ActiveSessionSnapshot = sessionSnapshotFlow.first()
 
-    suspend fun isVibrateOnCompleteEnabled(): Boolean = vibrateOnCompleteFlow.first()
+    suspend fun isVibrateOnCompleteEnabled(): Boolean =
+        context.settleDataStore.data.first()[KEY_VIBRATE_ON_COMPLETE] ?: true
+
+    /**
+     * 原子单次事务同时落盘默认时长与 RUNNING 会话快照，
+     * 彻底根除双次 edit 引起的旧 IDLE 快照异步迟到覆写竞态。
+     */
+    suspend fun saveStartedSessionAtomically(
+        durationMinutes: Int,
+        snapshot: ActiveSessionSnapshot
+    ) {
+        context.settleDataStore.edit { prefs ->
+            prefs[KEY_SELECTED_DURATION_MIN] = durationMinutes.coerceIn(1, 360)
+            writeSnapshotLocked(prefs, snapshot)
+        }
+    }
 
     suspend fun saveSessionSnapshot(snapshot: ActiveSessionSnapshot) {
         context.settleDataStore.edit { prefs ->
-            prefs[KEY_STATUS] = snapshot.status.name
-            prefs[KEY_SESSION_ID] = snapshot.sessionId
-            prefs[KEY_TOTAL_DURATION_MS] = snapshot.totalDurationMs
-            prefs[KEY_REMAINING_AT_ANCHOR_MS] = snapshot.remainingAtAnchorMs
-            prefs[KEY_ANCHOR_ELAPSED_MS] = snapshot.anchorElapsedMs
-            prefs[KEY_ANCHOR_WALL_MS] = snapshot.anchorWallClockMs
-            prefs[KEY_BOOT_COUNT] = snapshot.bootCount
-            prefs[KEY_SESSION_WHITELIST] = snapshot.sessionWhitelist
-            prefs[KEY_LAST_COMPLETED_DURATION_MS] = snapshot.lastCompletedDurationMs
-            prefs[KEY_LAST_COMPLETED_EARLY] = snapshot.lastCompletedWasEarlyExit
+            writeSnapshotLocked(prefs, snapshot)
         }
+    }
+
+    private fun writeSnapshotLocked(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        snapshot: ActiveSessionSnapshot
+    ) {
+        prefs[KEY_STATUS] = snapshot.status.name
+        prefs[KEY_SESSION_ID] = snapshot.sessionId
+        prefs[KEY_TOTAL_DURATION_MS] = snapshot.totalDurationMs
+        prefs[KEY_REMAINING_AT_ANCHOR_MS] = snapshot.remainingAtAnchorMs
+        prefs[KEY_ANCHOR_ELAPSED_MS] = snapshot.anchorElapsedMs
+        prefs[KEY_ANCHOR_WALL_MS] = snapshot.anchorWallClockMs
+        prefs[KEY_BOOT_COUNT] = snapshot.bootCount
+        prefs[KEY_SESSION_WHITELIST] = snapshot.sessionWhitelist
+        prefs[KEY_LAST_COMPLETED_DURATION_MS] = snapshot.lastCompletedDurationMs
+        prefs[KEY_LAST_COMPLETED_EARLY] = snapshot.lastCompletedWasEarlyExit
     }
 
     suspend fun setSelectedDurationMinutes(minutes: Int) {

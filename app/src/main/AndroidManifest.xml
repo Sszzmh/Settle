@@ -97,13 +97,12 @@
             android:name=".receiver.FocusAlarmReceiver"
             android:exported="false" />
 
-        <!-- 开机重启与系统时间变更恢复接收器 -->
+        <!-- 开机重启与系统时间变更恢复接收器（移除未解锁 Direct Boot 广播避免 CE 存储异常） -->
         <receiver
             android:name=".receiver.BootAndTimeReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>

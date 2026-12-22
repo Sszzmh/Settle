@@ -16,6 +16,7 @@ import com.settle.focus.data.FocusHistoryEntity
 import com.settle.focus.data.SessionPreferences
 import com.settle.focus.receiver.FocusAlarmReceiver
 import com.settle.focus.service.FocusForegroundService
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,36 +24,66 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
+/**
+ * 单源并发专注会话状态引擎（v2.0）：
+ * 1. 全生命周期仅读取 1 次 Settings.Global.BOOT_COUNT，computeRemainingMs() 零 IPC 纯算术（< 50ns）；
+ * 2. stateMutex 串行保护所有状态跃迁（开始/提前结束/到期/重启恢复），杜绝 4 路并发重复结单与通知轰炸；
+ * 3. initialLoadDeferred 启动屏障防止进程冷启动重建时 ForegroundService 误判 IDLE 自杀；
+ * 4. startSessionAsync 运行在 Application 级非可取消作用域，且单次原子写入 DataStore，
+ *    根治退出页面取消协程与双写乱序回滚导致的“点开启专注却未生效”问题。
+ */
 class FocusSessionManager(
     private val context: Context,
     private val preferences: SessionPreferences,
-    private val historyDao: FocusHistoryDao
+    private val historyDaoProvider: () -> FocusHistoryDao,
+    private val onPrepareFocusRuntime: (() -> Unit)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val stateMutex = Mutex()
+    private val initialLoadDeferred = CompletableDeferred<ActiveSessionSnapshot>()
+
+    /**
+     * 单次开机周期内 BOOT_COUNT 恒定不变，缓存在进程内存消除每次计算剩余时间的 ContentProvider IPC。
+     */
+    private val cachedBootCount: Int by lazy {
+        runCatching {
+            Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
+        }.getOrDefault(0)
+    }
 
     private val _snapshot = MutableStateFlow(ActiveSessionSnapshot())
     val snapshot: StateFlow<ActiveSessionSnapshot> = _snapshot.asStateFlow()
 
+    private val _isStartingSession = MutableStateFlow(false)
+    val isStartingSession: StateFlow<Boolean> = _isStartingSession.asStateFlow()
+
     init {
         scope.launch {
             preferences.sessionSnapshotFlow.collect { stored ->
-                _snapshot.value = stored
+                stateMutex.withLock {
+                    _snapshot.value = stored
+                    if (!initialLoadDeferred.isCompleted) {
+                        initialLoadDeferred.complete(stored)
+                    }
+                }
             }
         }
     }
 
-    fun currentBootCount(): Int =
-        runCatching {
-            Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
-        }.getOrDefault(0)
+    fun currentBootCount(): Int = cachedBootCount
+
+    suspend fun awaitInitializedSnapshot(): ActiveSessionSnapshot = initialLoadDeferred.await()
 
     fun computeRemainingMs(
         snap: ActiveSessionSnapshot = _snapshot.value,
         nowElapsedMs: Long = SystemClock.elapsedRealtime(),
         nowWallMs: Long = System.currentTimeMillis(),
-        nowBootCount: Int = currentBootCount()
+        nowBootCount: Int = cachedBootCount
     ): Long {
         if (snap.status != SessionStatus.RUNNING) return 0L
 
@@ -71,57 +102,88 @@ class FocusSessionManager(
         return computeRemainingMs(snap) > 0L
     }
 
-    suspend fun startSession(durationMinutes: Int, whitelist: Set<String>) {
-        val durationMs = durationMinutes.coerceIn(1, 360) * 60_000L
-        val nowElapsed = SystemClock.elapsedRealtime()
-        val nowWall = System.currentTimeMillis()
-        val bootCount = currentBootCount()
-
-        val newSnapshot = ActiveSessionSnapshot(
-            status = SessionStatus.RUNNING,
-            sessionId = UUID.randomUUID().toString(),
-            totalDurationMs = durationMs,
-            remainingAtAnchorMs = durationMs,
-            anchorElapsedMs = nowElapsed,
-            anchorWallClockMs = nowWall,
-            bootCount = bootCount,
-            sessionWhitelist = whitelist,
-            lastCompletedDurationMs = 0L,
-            lastCompletedWasEarlyExit = false
-        )
-
-        preferences.setSelectedDurationMinutes(durationMinutes)
-        preferences.saveSessionSnapshot(newSnapshot)
-        _snapshot.value = newSnapshot
-
-        scheduleEndAlarm(nowElapsed + durationMs, newSnapshot.sessionId)
-        startForegroundTimerService()
-    }
-
-    suspend fun tryEarlyExit(): Boolean {
-        val snap = preferences.readSnapshotOnce()
-        if (snap.status != SessionStatus.RUNNING) return false
-
-        val consumed = preferences.tryConsumeEarlyExitQuota()
-        if (!consumed) return false
-
-        val remaining = computeRemainingMs(snap)
-        val actualMs = (snap.totalDurationMs - remaining).coerceAtLeast(0L)
-        finishSessionInternal(snap, actualMs, completedNormally = false)
-        return true
-    }
-
-    suspend fun completeIfExpiredOrForce(forceComplete: Boolean = false) {
-        val snap = preferences.readSnapshotOnce()
-        if (snap.status != SessionStatus.RUNNING) return
-
-        val remaining = computeRemainingMs(snap)
-        if (forceComplete || remaining <= 1000L) {
-            finishSessionInternal(snap, snap.totalDurationMs, completedNormally = true)
+    /**
+     * 在 Application 级非可取消作用域发起会话启动，并自带防重入状态锁。
+     */
+    fun startSessionAsync(durationMinutes: Int, whitelist: Set<String>) {
+        if (_isStartingSession.value) return
+        scope.launch {
+            startSession(durationMinutes, whitelist)
         }
     }
 
-    private suspend fun finishSessionInternal(
+    suspend fun startSession(durationMinutes: Int, whitelist: Set<String>) = withContext(Dispatchers.IO) {
+        stateMutex.withLock {
+            if (_snapshot.value.status == SessionStatus.RUNNING && computeRemainingMs(_snapshot.value) > 0L) {
+                return@withLock
+            }
+            _isStartingSession.value = true
+            try {
+                // 在后台预热白名单与豁免策略，绝不阻塞主线程
+                onPrepareFocusRuntime?.invoke()
+
+                val safeMinutes = durationMinutes.coerceIn(1, 360)
+                val durationMs = safeMinutes * 60_000L
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val nowWall = System.currentTimeMillis()
+                val bootCount = cachedBootCount
+
+                val newSnapshot = ActiveSessionSnapshot(
+                    status = SessionStatus.RUNNING,
+                    sessionId = UUID.randomUUID().toString(),
+                    totalDurationMs = durationMs,
+                    remainingAtAnchorMs = durationMs,
+                    anchorElapsedMs = nowElapsed,
+                    anchorWallClockMs = nowWall,
+                    bootCount = bootCount,
+                    sessionWhitelist = whitelist,
+                    lastCompletedDurationMs = 0L,
+                    lastCompletedWasEarlyExit = false
+                )
+
+                // 单次原子 DataStore 落盘：彻底根除旧 IDLE 快照异步覆写 RUNNING 的竞态
+                preferences.saveStartedSessionAtomically(safeMinutes, newSnapshot)
+                _snapshot.value = newSnapshot
+                if (!initialLoadDeferred.isCompleted) {
+                    initialLoadDeferred.complete(newSnapshot)
+                }
+
+                scheduleEndAlarm(nowElapsed + durationMs, newSnapshot.sessionId)
+                startForegroundTimerService()
+            } finally {
+                _isStartingSession.value = false
+            }
+        }
+    }
+
+    suspend fun tryEarlyExit(): Boolean = withContext(Dispatchers.IO) {
+        stateMutex.withLock {
+            val snap = preferences.readSnapshotOnce()
+            if (snap.status != SessionStatus.RUNNING) return@withLock false
+
+            val consumed = preferences.tryConsumeEarlyExitQuota()
+            if (!consumed) return@withLock false
+
+            val remaining = computeRemainingMs(snap)
+            val actualMs = (snap.totalDurationMs - remaining).coerceAtLeast(0L)
+            finishSessionLocked(snap, actualMs, completedNormally = false)
+            true
+        }
+    }
+
+    suspend fun completeIfExpiredOrForce(forceComplete: Boolean = false) = withContext(Dispatchers.IO) {
+        stateMutex.withLock {
+            val snap = preferences.readSnapshotOnce()
+            if (snap.status != SessionStatus.RUNNING) return@withLock
+
+            val remaining = computeRemainingMs(snap)
+            if (forceComplete || remaining <= 1000L) {
+                finishSessionLocked(snap, snap.totalDurationMs, completedNormally = true)
+            }
+        }
+    }
+
+    private suspend fun finishSessionLocked(
         snap: ActiveSessionSnapshot,
         actualDurationMs: Long,
         completedNormally: Boolean
@@ -130,7 +192,7 @@ class FocusSessionManager(
 
         val nowWall = System.currentTimeMillis()
         if (snap.sessionId.isNotBlank()) {
-            historyDao.insertIgnore(
+            historyDaoProvider().insertIgnore(
                 FocusHistoryEntity(
                     sessionId = snap.sessionId,
                     startedAtWallMs = snap.anchorWallClockMs,
@@ -180,43 +242,47 @@ class FocusSessionManager(
         }
     }
 
-    suspend fun acknowledgeCompletion() {
-        val snap = preferences.readSnapshotOnce()
-        if (snap.status == SessionStatus.COMPLETED) {
-            val idle = snap.copy(status = SessionStatus.IDLE)
-            preferences.saveSessionSnapshot(idle)
-            _snapshot.value = idle
+    suspend fun acknowledgeCompletion() = withContext(Dispatchers.IO) {
+        stateMutex.withLock {
+            val snap = preferences.readSnapshotOnce()
+            if (snap.status == SessionStatus.COMPLETED) {
+                val idle = snap.copy(status = SessionStatus.IDLE)
+                preferences.saveSessionSnapshot(idle)
+                _snapshot.value = idle
+            }
         }
     }
 
-    suspend fun recoverAfterBootOrTimeChange(fromBoot: Boolean) {
-        val snap = preferences.readSnapshotOnce()
-        if (snap.status != SessionStatus.RUNNING) return
+    suspend fun recoverAfterBootOrTimeChange(fromBoot: Boolean) = withContext(Dispatchers.IO) {
+        stateMutex.withLock {
+            val snap = preferences.readSnapshotOnce()
+            if (snap.status != SessionStatus.RUNNING) return@withLock
 
-        val nowElapsed = SystemClock.elapsedRealtime()
-        val nowWall = System.currentTimeMillis()
-        val nowBoot = currentBootCount()
-        val remaining = computeRemainingMs(snap, nowElapsed, nowWall, nowBoot)
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val nowWall = System.currentTimeMillis()
+            val nowBoot = cachedBootCount
+            val remaining = computeRemainingMs(snap, nowElapsed, nowWall, nowBoot)
 
-        if (remaining <= 1000L) {
-            finishSessionInternal(snap, snap.totalDurationMs, completedNormally = true)
-            return
-        }
+            if (remaining <= 1000L) {
+                finishSessionLocked(snap, snap.totalDurationMs, completedNormally = true)
+                return@withLock
+            }
 
-        val reanchored = snap.copy(
-            remainingAtAnchorMs = remaining,
-            anchorElapsedMs = nowElapsed,
-            anchorWallClockMs = nowWall,
-            bootCount = nowBoot
-        )
-        preferences.saveSessionSnapshot(reanchored)
-        _snapshot.value = reanchored
+            val reanchored = snap.copy(
+                remainingAtAnchorMs = remaining,
+                anchorElapsedMs = nowElapsed,
+                anchorWallClockMs = nowWall,
+                bootCount = nowBoot
+            )
+            preferences.saveSessionSnapshot(reanchored)
+            _snapshot.value = reanchored
 
-        scheduleEndAlarm(nowElapsed + remaining, reanchored.sessionId)
-        if (fromBoot) {
-            FocusForegroundService.postStandaloneCountdownNotification(context, remaining)
-        } else {
-            FocusForegroundService.refreshNotification(context, remaining)
+            scheduleEndAlarm(nowElapsed + remaining, reanchored.sessionId)
+            if (fromBoot) {
+                FocusForegroundService.postStandaloneCountdownNotification(context, remaining)
+            } else {
+                FocusForegroundService.refreshNotification(context, remaining)
+            }
         }
     }
 

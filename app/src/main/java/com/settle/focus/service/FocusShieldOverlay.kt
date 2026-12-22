@@ -3,6 +3,8 @@ package com.settle.focus.service
 import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -13,18 +15,19 @@ import com.settle.focus.R
 import com.settle.focus.ui.components.formatDurationTimer
 
 /**
- * 全屏无障碍护盾浮层（轻量原生 XML View，零 ComposeView 生命周期坑点）：
- * - 优先使用 TYPE_ACCESSIBILITY_OVERLAY（无需额外权限，100% 免疫 Android 14/15 BAL 后台启动限制）
- * - 备选降级 TYPE_APPLICATION_OVERLAY
- * - 当专注期间检测到用户停留在桌面、多任务或非白名单 App，或息屏解锁后系统拦截了自动拉起 Activity 时，
- *   立刻铺满全屏展示实时倒计时与一键返回 Settle 倒计时页（点击按钮由可见前台窗口发起 startActivity，100% 成功）。
+ * 全屏无障碍护盾浮层（v2.0 自驱 1Hz 倒计时版）：
+ * - 优先使用 TYPE_ACCESSIBILITY_OVERLAY（100% 免疫 Android 14/15 BAL 后台启动限制）；
+ * - 仅在浮层实际显示期间启动整秒对齐 1Hz 文本刷新，dismiss() 立刻停止，
+ *   完全不依赖外部 750ms Watchdog，且刷屏期间 0 Binder IPC。
  */
 class FocusShieldOverlay(
     private val serviceContext: Context,
+    private val remainingMsProvider: () -> Long,
     private val onReturnToSettleClick: () -> Unit
 ) {
     private val windowManager =
         serviceContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private var rootView: View? = null
     private var timerTextView: TextView? = null
@@ -33,21 +36,35 @@ class FocusShieldOverlay(
     val isShowing: Boolean
         get() = rootView != null
 
+    private val tickRunnable = object : Runnable {
+        override fun run() {
+            if (rootView == null) return
+            val remaining = remainingMsProvider()
+            if (remaining <= 0L) {
+                dismiss()
+                return
+            }
+            timerTextView?.text = formatDurationTimer(remaining)
+            val delayMs = (remaining % 1000L).let { if (it <= 0L) 1000L else it }
+            mainHandler.postDelayed(this, delayMs)
+        }
+    }
+
     fun showOrUpdate(remainingMs: Long, reasonText: String) {
         if (rootView == null) {
             attachView()
         }
         timerTextView?.text = formatDurationTimer(remainingMs)
         reasonBadgeView?.text = reasonText
-    }
-
-    fun updateTimer(remainingMs: Long) {
         if (rootView != null) {
-            timerTextView?.text = formatDurationTimer(remainingMs)
+            mainHandler.removeCallbacks(tickRunnable)
+            val delayMs = (remainingMs % 1000L).let { if (it <= 0L) 1000L else it }
+            mainHandler.postDelayed(tickRunnable, delayMs)
         }
     }
 
     fun dismiss() {
+        mainHandler.removeCallbacks(tickRunnable)
         val view = rootView ?: return
         runCatching {
             windowManager.removeViewImmediate(view)
@@ -67,7 +84,6 @@ class FocusShieldOverlay(
             onReturnToSettleClick()
         }
 
-        // 优先 TYPE_ACCESSIBILITY_OVERLAY，若特定 ROM 异常则降级 TYPE_APPLICATION_OVERLAY
         val preferredTypes = buildList {
             add(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
             if (Settings.canDrawOverlays(serviceContext)) {

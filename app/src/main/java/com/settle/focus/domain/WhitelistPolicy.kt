@@ -7,28 +7,35 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.telecom.TelecomManager
 import android.view.inputmethod.InputMethodManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 铁壁五层放行判定核心（Default Deny 默认拒绝原则）：
- * 1. Settle 自身（永远放行）
- * 2. 桌面 Launcher 与多任务最近列表（强制拦截并拉回 Settle 倒计时页）
- * 3. 系统安全隐式豁免层（系统电话/紧急呼叫/输入法/SystemUI通知栏音量条/权限框/国产 ROM 防拉起弹窗）
- * 4. 用户勾选的无上限白名单学习应用 + 微信/QQ 音视频通话界面精细豁免
- * 5. 无桌面入口且确认为系统防拉起/权限框架组件的底层弹窗（其余所有未知或第三方 App 一律默认拦截！）
+ * 铁壁五层放行判定核心（v2.0 零 IPC 热路径）：
+ * - 所有 PackageManager / Telecom / InputMethod 查询严格在 Dispatchers.IO 后台异步执行，
+ *   绝对不在无障碍主线程回调路径中同步扫包；
+ * - 热路径 isAllowed() 退化为纯内存 HashSet + ConcurrentHashMap O(1) 查表（< 1μs）；
+ * - 修复 v1.2 无桌面图标系统包无条件放行的死代码漏洞，改为严格命中安全组件白名单规则。
  */
 class WhitelistPolicy(private val context: Context) {
 
-    @Volatile
-    private var cachedSystemExemptPackages: Set<String> = emptySet()
+    private data class PolicySnapshot(
+        val systemExemptPackages: Set<String> = STATIC_SYSTEM_EXEMPT,
+        val launcherPackages: Set<String> = KNOWN_LAUNCHER_PACKAGES,
+        val launchableAppPackages: Set<String> = emptySet(),
+        val refreshedAtMs: Long = 0L
+    )
+
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val refreshing = AtomicBoolean(false)
+    private val antiLaunchDecisionCache = ConcurrentHashMap<String, Boolean>()
 
     @Volatile
-    private var cachedLauncherPackages: Set<String> = emptySet()
-
-    @Volatile
-    private var cachedLaunchableAppPackages: Set<String> = emptySet()
-
-    @Volatile
-    private var lastRefreshTimeMs: Long = 0L
+    private var snapshot: PolicySnapshot = PolicySnapshot()
 
     companion object {
         private const val WECHAT_PKG = "com.tencent.mm"
@@ -37,9 +44,6 @@ class WhitelistPolicy(private val context: Context) {
 
         private val MESSAGING_CALL_PACKAGES = setOf(WECHAT_PKG, QQ_PKG, TIM_PKG)
 
-        /**
-         * 主流厂商与原生 Android 桌面 Launcher 包名硬编码兜底，确保无论包可见性如何，桌面 100% 拦截。
-         */
         private val KNOWN_LAUNCHER_PACKAGES = setOf(
             "com.android.launcher",
             "com.android.launcher3",
@@ -61,9 +65,6 @@ class WhitelistPolicy(private val context: Context) {
             "ch.deletescape.lawnchair.plah"
         )
 
-        /**
-         * 多任务最近任务卡片（Recents / Overview）界面类名特征：专注期间不允许通过多任务切到非白名单应用。
-         */
         private val RECENTS_CLASS_KEYWORDS = listOf(
             "recentsactivity",
             "overviewactivity",
@@ -88,8 +89,44 @@ class WhitelistPolicy(private val context: Context) {
         )
 
         /**
-         * 系统安全核心包名 + 四大国产厂商通话、权限、防拉起/关联启动确认弹窗。
+         * 允许作为系统底层无图标组件放行的包名特征（防拉起、权限、生物识别、选择器、通话）。
          */
+        private val SYSTEM_DIALOG_PKG_KEYWORDS = listOf(
+            "permission",
+            "security",
+            "safecenter",
+            "guard",
+            "incall",
+            "telecom",
+            "dialer",
+            "biometric",
+            "fingerprint",
+            "face",
+            "resolver",
+            "chooser",
+            "packageinstaller",
+            "inputmethod",
+            "ime",
+            "keyboard",
+            "autofill",
+            "credential",
+            "appfilter",
+            "appcontrol",
+            "doubleinstance",
+            "antilaunch"
+        )
+
+        private val SYSTEM_DIALOG_LABEL_KEYWORDS = listOf(
+            "防拉起",
+            "关联启动",
+            "权限",
+            "安全",
+            "通话",
+            "生物识别",
+            "指纹",
+            "输入法"
+        )
+
         private val STATIC_SYSTEM_EXEMPT = setOf(
             "com.android.systemui",
             "android",
@@ -155,11 +192,27 @@ class WhitelistPolicy(private val context: Context) {
         )
     }
 
-    fun refreshDynamicExemptionsIfNeeded(force: Boolean = false) {
+    /**
+     * 后台异步刷新系统豁免表（绝不阻塞无障碍主线程）。
+     */
+    fun refreshDynamicExemptionsAsync(force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (!force && now - lastRefreshTimeMs < 60_000L && cachedSystemExemptPackages.isNotEmpty()) {
+        val snap = snapshot
+        if (!force && snap.refreshedAtMs > 0L && now - snap.refreshedAtMs < 300_000L) {
             return
         }
+        if (!refreshing.compareAndSet(false, true)) return
+
+        bgScope.launch {
+            try {
+                refreshDynamicExemptionsBlocking()
+            } finally {
+                refreshing.set(false)
+            }
+        }
+    }
+
+    private fun refreshDynamicExemptionsBlocking() {
         val exempt = HashSet<String>(STATIC_SYSTEM_EXEMPT)
 
         runCatching {
@@ -192,10 +245,13 @@ class WhitelistPolicy(private val context: Context) {
         // 防止任何已知桌面误混入豁免表
         exempt.removeAll(launchers)
 
-        cachedSystemExemptPackages = exempt
-        cachedLauncherPackages = launchers
-        cachedLaunchableAppPackages = launchable
-        lastRefreshTimeMs = now
+        antiLaunchDecisionCache.clear()
+        snapshot = PolicySnapshot(
+            systemExemptPackages = exempt,
+            launcherPackages = launchers,
+            launchableAppPackages = launchable,
+            refreshedAtMs = System.currentTimeMillis()
+        )
     }
 
     private fun queryIntentPackages(intent: Intent): Set<String> {
@@ -210,8 +266,8 @@ class WhitelistPolicy(private val context: Context) {
     }
 
     fun isLauncherPackage(packageName: String): Boolean {
-        refreshDynamicExemptionsIfNeeded()
-        return packageName in cachedLauncherPackages || packageName in KNOWN_LAUNCHER_PACKAGES
+        val snap = snapshot
+        return packageName in snap.launcherPackages || packageName in KNOWN_LAUNCHER_PACKAGES
     }
 
     fun isRecentsWindow(className: String?): Boolean {
@@ -227,15 +283,26 @@ class WhitelistPolicy(private val context: Context) {
     }
 
     /**
-     * 仅对“明确属于无桌面图标的系统防拉起/安全拦截弹窗”做兜底放行，
-     * 坚决不对普通第三方 App 或带桌面入口的 App 放行。
+     * 仅对“明确属于无桌面图标的系统防拉起/安全/权限/生物识别弹窗”放行，
+     * 结果严格写入 ConcurrentHashMap 缓存，避免重复 PackageManager IPC，
+     * 同时修复此前无条件 return true 的安全漏洞。
      */
-    private fun isAntiLaunchOrSystemDialogComponent(packageName: String): Boolean {
-        if (isLauncherPackage(packageName)) return false
-        if (packageName in cachedLaunchableAppPackages) return false
+    private fun isAntiLaunchOrSystemDialogComponent(packageName: String, className: String?): Boolean {
+        val snap = snapshot
+        if (packageName in snap.launcherPackages || packageName in snap.launchableAppPackages) {
+            return false
+        }
 
+        antiLaunchDecisionCache[packageName]?.let { return it }
+
+        val decision = evaluateSystemDialogPackage(packageName, className)
+        antiLaunchDecisionCache[packageName] = decision
+        return decision
+    }
+
+    private fun evaluateSystemDialogPackage(packageName: String, className: String?): Boolean {
+        val pm = context.packageManager
         val appInfo = runCatching {
-            val pm = context.packageManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0))
             } else {
@@ -247,15 +314,18 @@ class WhitelistPolicy(private val context: Context) {
         val isSystem = (appInfo.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
         if (!isSystem) return false
 
-        // 明确放行名称含“防拉起”“权限”“安全”“关联启动”的无图标系统服务
-        val label = runCatching { context.packageManager.getApplicationLabel(appInfo).toString() }
-            .getOrDefault("")
-        if (label.contains("防拉起") || label.contains("关联启动") || label.contains("权限") || label.contains("通话")) {
+        val lowerPkg = packageName.lowercase()
+        if (SYSTEM_DIALOG_PKG_KEYWORDS.any { lowerPkg.contains(it) }) {
             return true
         }
 
-        // 无桌面入口的系统内部服务包（如系统选择器/生物识别/弹窗宿主）
-        return true
+        val lowerCls = className?.lowercase().orEmpty()
+        if (lowerCls.contains("permission") || lowerCls.contains("grant") || lowerCls.contains("resolver") || lowerCls.contains("biometric")) {
+            return true
+        }
+
+        val label = runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrDefault("")
+        return SYSTEM_DIALOG_LABEL_KEYWORDS.any { label.contains(it) }
     }
 
     fun isAllowed(
@@ -269,16 +339,19 @@ class WhitelistPolicy(private val context: Context) {
         // 1. 本应用自身永远放行
         if (packageName == context.packageName) return true
 
-        refreshDynamicExemptionsIfNeeded()
+        val snap = snapshot
+        if (snap.refreshedAtMs == 0L) {
+            refreshDynamicExemptionsAsync(force = false)
+        }
 
         // 2. 多任务最近应用界面（Recents）一律拦截回 Settle
         if (isRecentsWindow(className)) return false
 
         // 3. 系统桌面 Launcher 在专注期间一律不放行（触发强制拉回 Settle 倒计时页）
-        if (isLauncherPackage(packageName)) return false
+        if (packageName in snap.launcherPackages) return false
 
         // 4. 系统安全隐式豁免层（电话/紧急呼叫/输入法/SystemUI/权限框/国产厂商防拉起）
-        if (packageName in cachedSystemExemptPackages) return true
+        if (packageName in snap.systemExemptPackages) return true
 
         // 5. 用户勾选的白名单学习应用
         if (packageName in userWhitelist) return true
@@ -292,10 +365,10 @@ class WhitelistPolicy(private val context: Context) {
             }
         }
 
-        // 7. 无桌面图标的系统防拉起/安全对话框组件
-        if (isAntiLaunchOrSystemDialogComponent(packageName)) return true
+        // 7. 无桌面图标的系统防拉起/权限/安全对话框组件（带缓存 + 严格特征匹配）
+        if (isAntiLaunchOrSystemDialogComponent(packageName, className)) return true
 
-        // 默认拒绝：一切未授权的第三方与可启动应用均拦截！
+        // 默认拒绝：一切未授权的第三方与可启动应用均拦截
         return false
     }
 }

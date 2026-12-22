@@ -9,17 +9,21 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.settle.focus.domain.SessionStatus
 import com.settle.focus.service.FocusAccessibilityService
@@ -31,6 +35,7 @@ import com.settle.focus.ui.screens.HistoryScreen
 import com.settle.focus.ui.screens.HomeScreen
 import com.settle.focus.ui.screens.PermissionWizardScreen
 import com.settle.focus.ui.screens.SettingsScreen
+import com.settle.focus.ui.theme.SettleColors
 import com.settle.focus.ui.theme.SettleTheme
 
 class MainActivity : ComponentActivity() {
@@ -53,8 +58,8 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            val appColorTheme by viewModel.appColorTheme.collectAsStateWithLifecycle()
-            SettleTheme(appTheme = appColorTheme) {
+            val userSettings by viewModel.userSettings.collectAsStateWithLifecycle()
+            SettleTheme(appTheme = userSettings.appColorTheme) {
                 SettleAppRoot(viewModel = viewModel)
             }
         }
@@ -70,8 +75,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         isInForeground = true
         FocusAccessibilityService.onSettleMainResumed()
-        viewModel.refreshPermissions()
-        viewModel.syncBlockedBannerFromService()
+        viewModel.onForegroundResumed()
     }
 
     override fun onPause() {
@@ -101,111 +105,151 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private object Routes {
+private object IdleRoutes {
     const val HOME = "home"
     const val PICKER = "picker"
     const val PERMISSIONS = "permissions"
     const val HISTORY = "history"
     const val SETTINGS = "settings"
-    const val FOCUS = "focus"
-    const val COMPLETE = "complete"
 }
 
+/**
+ * 确定性三态根容器（v2.0）：
+ * - 顶层完全不订阅高频倒计时状态，专注期零顶层重组；
+ * - RUNNING / COMPLETED / IDLE 通过状态分支直接切换，彻底根除 NavHost.popUpTo(0) 清空返回栈导致的白屏卡顿与竞态。
+ */
 @Composable
 private fun SettleAppRoot(viewModel: SettleViewModel) {
-    val navController = rememberNavController()
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route
-
     val sessionSnapshot by viewModel.sessionSnapshot.collectAsStateWithLifecycle()
-    val selectedMinutes by viewModel.selectedDurationMinutes.collectAsStateWithLifecycle()
-    val savedWhitelist by viewModel.savedWhitelist.collectAsStateWithLifecycle()
-    val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
-    val appsLoading by viewModel.appsLoading.collectAsStateWithLifecycle()
-    val remainingMs by viewModel.remainingMs.collectAsStateWithLifecycle()
-    val backdrop by viewModel.selectedBackdrop.collectAsStateWithLifecycle()
-    val customBackdropPath by viewModel.customBackdropPath.collectAsStateWithLifecycle()
-    val appColorTheme by viewModel.appColorTheme.collectAsStateWithLifecycle()
-    val keepScreenOn by viewModel.keepScreenOn.collectAsStateWithLifecycle()
-    val vibrateOnComplete by viewModel.vibrateOnComplete.collectAsStateWithLifecycle()
-    val remainingEarlyExits by viewModel.remainingEarlyExits.collectAsStateWithLifecycle()
+    val userSettings by viewModel.userSettings.collectAsStateWithLifecycle()
     val permissionHealth by viewModel.permissionHealth.collectAsStateWithLifecycle()
-    val focusNoticeMessage by viewModel.focusNoticeMessage.collectAsStateWithLifecycle()
-    val recentHistory by viewModel.recentHistory.collectAsStateWithLifecycle()
-    val todayFocusedMs by viewModel.todayFocusedMs.collectAsStateWithLifecycle()
+    val isStartingSession by viewModel.isStartingSession.collectAsStateWithLifecycle()
 
-    // 根据当前页面的真实背景明暗动态调整状态栏与导航栏图标颜色
-    val view = LocalView.current
-    val isCurrentSurfaceDark = if (currentRoute == Routes.FOCUS) {
-        backdrop.isDark
-    } else {
-        appColorTheme.isDark
+    var showPermissionsDuringFocus by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(sessionSnapshot.status) {
+        if (sessionSnapshot.status != SessionStatus.RUNNING) {
+            showPermissionsDuringFocus = false
+        }
     }
-    SideEffect {
-        val window = (view.context as? Activity)?.window ?: return@SideEffect
+
+    val view = LocalView.current
+    val isCurrentSurfaceDark = when {
+        sessionSnapshot.status == SessionStatus.RUNNING && !showPermissionsDuringFocus ->
+            userSettings.backdrop.isDark
+        else -> userSettings.appColorTheme.isDark
+    }
+
+    // 仅在明暗切换瞬间执行一次系统栏样式同步，替代原先每 500ms 触发的 SideEffect
+    LaunchedEffect(isCurrentSurfaceDark) {
+        val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(window, view)
         controller.isAppearanceLightStatusBars = !isCurrentSurfaceDark
         controller.isAppearanceLightNavigationBars = !isCurrentSurfaceDark
     }
 
-    LaunchedEffect(sessionSnapshot.status) {
-        val route = navController.currentDestination?.route
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SettleColors.current.bg)
+    ) {
         when (sessionSnapshot.status) {
             SessionStatus.RUNNING -> {
-                if (route != Routes.FOCUS && route != Routes.PERMISSIONS) {
-                    navController.navigate(Routes.FOCUS) {
-                        popUpTo(0) { inclusive = true }
-                        launchSingleTop = true
-                    }
+                if (showPermissionsDuringFocus) {
+                    PermissionWizardScreen(
+                        health = permissionHealth,
+                        onBack = { showPermissionsDuringFocus = false },
+                        onRefreshHealth = { viewModel.refreshPermissions() }
+                    )
+                } else {
+                    val activeSessionApps by viewModel.activeSessionApps.collectAsStateWithLifecycle()
+                    val focusNoticeMessage by viewModel.focusNoticeMessage.collectAsStateWithLifecycle()
+                    FocusScreen(
+                        sessionSnapshot = sessionSnapshot,
+                        computeRemainingMs = { viewModel.computeRemainingMs(it) },
+                        onCountdownExpired = { viewModel.onCountdownReachedZero() },
+                        whitelistedApps = activeSessionApps,
+                        backdrop = userSettings.backdrop,
+                        customBackdropPath = userSettings.customBackdropPath,
+                        keepScreenOn = userSettings.keepScreenOn,
+                        remainingEarlyExits = userSettings.remainingEarlyExits,
+                        accessibilityHealthy = permissionHealth.accessibilityEnabled,
+                        noticeMessage = focusNoticeMessage,
+                        onLaunchApp = { pkg -> viewModel.launchWhitelistedApp(pkg) },
+                        onSelectBackdrop = { viewModel.selectBackdrop(it) },
+                        onShowNotice = { msg -> viewModel.showFocusNotice(msg) },
+                        onRequestEarlyExit = {
+                            viewModel.requestEarlyExit { /* status transitions to IDLE automatically */ }
+                        },
+                        onOpenPermissions = { showPermissionsDuringFocus = true }
+                    )
                 }
             }
+
             SessionStatus.COMPLETED -> {
-                if (route != Routes.COMPLETE) {
-                    navController.navigate(Routes.COMPLETE) {
-                        popUpTo(0) { inclusive = true }
-                        launchSingleTop = true
-                    }
-                }
+                FocusCompleteScreen(
+                    completedDurationMs = sessionSnapshot.lastCompletedDurationMs,
+                    onDone = { viewModel.acknowledgeCompletion() }
+                )
             }
+
             SessionStatus.IDLE -> {
-                if (route == Routes.FOCUS || route == Routes.COMPLETE) {
-                    navController.navigate(Routes.HOME) {
-                        popUpTo(0) { inclusive = true }
-                        launchSingleTop = true
-                    }
-                }
+                IdleNavigationHost(
+                    viewModel = viewModel,
+                    userSettings = userSettings,
+                    permissionHealth = permissionHealth,
+                    isStartingSession = isStartingSession
+                )
             }
         }
     }
+}
+
+@Composable
+private fun IdleNavigationHost(
+    viewModel: SettleViewModel,
+    userSettings: com.settle.focus.domain.UserSettings,
+    permissionHealth: com.settle.focus.domain.PermissionHealth,
+    isStartingSession: Boolean
+) {
+    val navController = rememberNavController()
 
     NavHost(
         navController = navController,
-        startDestination = Routes.HOME
+        startDestination = IdleRoutes.HOME
     ) {
-        composable(Routes.HOME) {
+        composable(IdleRoutes.HOME) {
+            val savedWhitelistApps by viewModel.savedWhitelistApps.collectAsStateWithLifecycle()
+            val todayFocusedMs by viewModel.todayFocusedMs.collectAsStateWithLifecycle()
             HomeScreen(
-                selectedMinutes = selectedMinutes,
-                savedWhitelist = savedWhitelist,
-                installedApps = installedApps,
+                selectedMinutes = userSettings.selectedDurationMinutes,
+                savedWhitelistCount = userSettings.savedWhitelist.size,
+                whitelistedApps = savedWhitelistApps,
                 permissionHealth = permissionHealth,
                 todayFocusedMs = todayFocusedMs,
+                isStartingFocus = isStartingSession,
                 onSelectMinutes = { viewModel.selectDurationMinutes(it) },
                 onOpenAppPicker = {
-                    viewModel.refreshInstalledApps(force = false)
-                    navController.navigate(Routes.PICKER)
+                    viewModel.loadAllAppsForPicker(force = false)
+                    navController.navigate(IdleRoutes.PICKER)
                 },
-                onOpenPermissions = { navController.navigate(Routes.PERMISSIONS) },
-                onOpenHistory = { navController.navigate(Routes.HISTORY) },
-                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                onOpenPermissions = { navController.navigate(IdleRoutes.PERMISSIONS) },
+                onOpenHistory = { navController.navigate(IdleRoutes.HISTORY) },
+                onOpenSettings = { navController.navigate(IdleRoutes.SETTINGS) },
                 onStartFocus = { viewModel.startFocus() }
             )
         }
 
-        composable(Routes.PICKER) {
+        composable(IdleRoutes.PICKER) {
+            val installedApps by viewModel.allInstalledApps.collectAsStateWithLifecycle()
+            val appsLoading by viewModel.appsLoading.collectAsStateWithLifecycle()
+            LaunchedEffect(Unit) {
+                viewModel.loadAllAppsForPicker(force = false)
+            }
             AppPickerScreen(
                 installedApps = installedApps,
                 isLoading = appsLoading,
-                initialSelected = savedWhitelist,
+                initialSelected = userSettings.savedWhitelist,
                 onBack = { navController.popBackStack() },
                 onSave = { selected ->
                     viewModel.updateWhitelist(selected)
@@ -214,15 +258,15 @@ private fun SettleAppRoot(viewModel: SettleViewModel) {
             )
         }
 
-        composable(Routes.SETTINGS) {
+        composable(IdleRoutes.SETTINGS) {
             SettingsScreen(
-                currentTheme = appColorTheme,
-                currentBackdrop = backdrop,
-                customBackdropPath = customBackdropPath,
-                keepScreenOn = keepScreenOn,
-                vibrateOnComplete = vibrateOnComplete,
-                remainingEarlyExits = remainingEarlyExits,
-                whitelistCount = savedWhitelist.size,
+                currentTheme = userSettings.appColorTheme,
+                currentBackdrop = userSettings.backdrop,
+                customBackdropPath = userSettings.customBackdropPath,
+                keepScreenOn = userSettings.keepScreenOn,
+                vibrateOnComplete = userSettings.vibrateOnComplete,
+                remainingEarlyExits = userSettings.remainingEarlyExits,
+                whitelistCount = userSettings.savedWhitelist.size,
                 permissionHealth = permissionHealth,
                 onSelectTheme = { viewModel.selectAppColorTheme(it) },
                 onSelectBackdrop = { viewModel.selectBackdrop(it) },
@@ -231,15 +275,15 @@ private fun SettleAppRoot(viewModel: SettleViewModel) {
                 onToggleKeepScreenOn = { viewModel.setKeepScreenOn(it) },
                 onToggleVibrateOnComplete = { viewModel.setVibrateOnComplete(it) },
                 onOpenAppPicker = {
-                    viewModel.refreshInstalledApps(force = false)
-                    navController.navigate(Routes.PICKER)
+                    viewModel.loadAllAppsForPicker(force = false)
+                    navController.navigate(IdleRoutes.PICKER)
                 },
-                onOpenPermissions = { navController.navigate(Routes.PERMISSIONS) },
+                onOpenPermissions = { navController.navigate(IdleRoutes.PERMISSIONS) },
                 onBack = { navController.popBackStack() }
             )
         }
 
-        composable(Routes.PERMISSIONS) {
+        composable(IdleRoutes.PERMISSIONS) {
             PermissionWizardScreen(
                 health = permissionHealth,
                 onBack = { navController.popBackStack() },
@@ -247,41 +291,11 @@ private fun SettleAppRoot(viewModel: SettleViewModel) {
             )
         }
 
-        composable(Routes.HISTORY) {
+        composable(IdleRoutes.HISTORY) {
+            val recentHistory by viewModel.recentHistory.collectAsStateWithLifecycle()
             HistoryScreen(
                 records = recentHistory,
                 onBack = { navController.popBackStack() }
-            )
-        }
-
-        composable(Routes.FOCUS) {
-            val sessionApps = remember(installedApps, sessionSnapshot.sessionWhitelist) {
-                installedApps.filter { it.packageName in sessionSnapshot.sessionWhitelist }
-            }
-            FocusScreen(
-                remainingMs = remainingMs,
-                totalDurationMs = sessionSnapshot.totalDurationMs,
-                whitelistedApps = sessionApps,
-                backdrop = backdrop,
-                customBackdropPath = customBackdropPath,
-                keepScreenOn = keepScreenOn,
-                remainingEarlyExits = remainingEarlyExits,
-                accessibilityHealthy = permissionHealth.accessibilityEnabled,
-                noticeMessage = focusNoticeMessage,
-                onLaunchApp = { pkg -> viewModel.launchWhitelistedApp(pkg) },
-                onSelectBackdrop = { viewModel.selectBackdrop(it) },
-                onShowNotice = { msg -> viewModel.showFocusNotice(msg) },
-                onRequestEarlyExit = {
-                    viewModel.requestEarlyExit { /* status transitions to IDLE automatically */ }
-                },
-                onOpenPermissions = { navController.navigate(Routes.PERMISSIONS) }
-            )
-        }
-
-        composable(Routes.COMPLETE) {
-            FocusCompleteScreen(
-                completedDurationMs = sessionSnapshot.lastCompletedDurationMs,
-                onDone = { viewModel.acknowledgeCompletion() }
             )
         }
     }

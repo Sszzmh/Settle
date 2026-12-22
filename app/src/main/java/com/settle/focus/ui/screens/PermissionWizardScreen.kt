@@ -24,10 +24,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -56,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.settle.focus.R
 import com.settle.focus.domain.PermissionHealth
 import com.settle.focus.permissions.PermissionAndOemHelper
+import com.settle.focus.ui.components.SettleIcons
 import com.settle.focus.ui.theme.SettleColors
 
 @Composable
@@ -105,7 +102,7 @@ fun PermissionWizardScreen(
         ) {
             IconButton(onClick = onBack) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                    imageVector = SettleIcons.ArrowBack,
                     contentDescription = "返回",
                     tint = palette.inkPrimary
                 )
@@ -255,7 +252,7 @@ fun PermissionWizardScreen(
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                    imageVector = SettleIcons.OpenInNew,
                                     contentDescription = null,
                                     tint = palette.inkSecondary,
                                     modifier = Modifier.size(14.dp)
@@ -282,7 +279,7 @@ fun PermissionWizardScreen(
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                    imageVector = SettleIcons.OpenInNew,
                                     contentDescription = null,
                                     tint = palette.inkSecondary,
                                     modifier = Modifier.size(14.dp)
@@ -356,7 +353,7 @@ fun PermissionWizardScreen(
                         "1. 放行您勾选的白名单学习应用；\n" +
                         "2. 放行系统电话、输入法及微信/QQ 音视频通话界面；\n" +
                         "3. 切到非白名单应用或回到桌面时自动返回 Settle 倒计时页。\n\n" +
-                        "Settle 不会读取屏幕上的文字、密码或聊天内容，也不会联网上传任何个人数据。",
+                        "非专注期间自动停止监听系统事件（零后台唤醒）。Settle 不会读取屏幕文字、密码或聊天内容，也不联网上传任何数据。",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.inkSecondary
                 )
@@ -436,7 +433,7 @@ private fun PermissionStepItem(
 
             if (granted) {
                 Icon(
-                    imageVector = Icons.Outlined.CheckCircle,
+                    imageVector = SettleIcons.CheckCircle,
                     contentDescription = "已开启",
                     tint = palette.statusReady,
                     modifier = Modifier.size(24.dp)

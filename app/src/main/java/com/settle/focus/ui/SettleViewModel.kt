@@ -9,115 +9,134 @@ import com.settle.focus.data.FocusHistoryEntity
 import com.settle.focus.domain.ActiveSessionSnapshot
 import com.settle.focus.domain.AppColorTheme
 import com.settle.focus.domain.FocusBackdrop
-import com.settle.focus.domain.InstalledAppInfo
+import com.settle.focus.domain.ImmutableAppList
 import com.settle.focus.domain.PermissionHealth
-import com.settle.focus.domain.SessionStatus
+import com.settle.focus.domain.UserSettings
 import com.settle.focus.permissions.PermissionAndOemHelper
 import com.settle.focus.service.FocusAccessibilityService
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
 
+/**
+ * 精简响应式 ViewModel（v2.0）：
+ * 1. 彻底移除 500ms 全局永久 Ticker 与 _remainingMs（消除整棵导航树每 500ms 重组）；
+ * 2. 将 8 个 Eagerly DataStore 协程收敛为单一 userSettings 流（WhileSubscribed）；
+ * 3. permissionHealth 响应式订阅 FocusAccessibilityService.serviceConnectedFlow，
+ *    无障碍重连瞬间毫秒级自动刷新，消除冷启动“假未开启”状态；
+ * 4. 冷启动仅按需加载白名单应用元信息（3~8 个），全机列表延迟到打开选择器加载；
+ * 5. todayFocusedMs 动态追踪自然日零点，跨午夜自动归零。
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
 class SettleViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as SettleApplication
-    private val preferences = app.preferences
-    private val sessionManager = app.sessionManager
-    private val appsRepo = app.installedAppsRepository
-    private val historyDao = app.database.focusHistoryDao()
+    private val preferences get() = app.preferences
+    private val sessionManager get() = app.sessionManager
+    private val appsRepo get() = app.installedAppsRepository
+    private val backdropLoader get() = app.backdropImageLoader
+    private val historyDao get() = app.database.focusHistoryDao()
 
     val sessionSnapshot: StateFlow<ActiveSessionSnapshot> = sessionManager.snapshot
+    val isStartingSession: StateFlow<Boolean> = sessionManager.isStartingSession
 
-    val selectedDurationMinutes: StateFlow<Int> = preferences.selectedDurationMinutesFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, 45)
-
-    val savedWhitelist: StateFlow<Set<String>> = preferences.savedWhitelistFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
-
-    val selectedBackdrop: StateFlow<FocusBackdrop> = preferences.backdropFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, FocusBackdrop.SLATE)
-
-    val customBackdropPath: StateFlow<String?> = preferences.customBackdropPathFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
-    val appColorTheme: StateFlow<AppColorTheme> = preferences.appColorThemeFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, AppColorTheme.WARM_PAPER)
-
-    val keepScreenOn: StateFlow<Boolean> = preferences.keepScreenOnFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
-
-    val vibrateOnComplete: StateFlow<Boolean> = preferences.vibrateOnCompleteFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
-
-    val remainingEarlyExits: StateFlow<Int> = preferences.remainingEarlyExitsThisMonthFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, 3)
+    val userSettings: StateFlow<UserSettings> = preferences.userSettingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserSettings())
 
     val recentHistory: StateFlow<List<FocusHistoryEntity>> = historyDao.observeRecent()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val todayStartMs: Long
-        get() = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    private val currentDayStartMs = MutableStateFlow(computeTodayStartMs())
 
-    val todayFocusedMs: StateFlow<Long> = historyDao.observeTotalDurationSince(todayStartMs)
+    val todayFocusedMs: StateFlow<Long> = currentDayStartMs
+        .flatMapLatest { sinceMs -> historyDao.observeTotalDurationSince(sinceMs) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
-    private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
-    val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
+    /**
+     * 首页展示的已选白名单应用列表（仅加载勾选的 3~8 个包，毫秒级冷启动）。
+     */
+    val savedWhitelistApps: StateFlow<ImmutableAppList> = userSettings
+        .map { it.savedWhitelist }
+        .distinctUntilChanged()
+        .map { pkgs -> ImmutableAppList(appsRepo.loadAppsByPackages(pkgs)) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ImmutableAppList())
+
+    /**
+     * 专注态启动台白名单应用列表。
+     */
+    val activeSessionApps: StateFlow<ImmutableAppList> = sessionSnapshot
+        .map { it.sessionWhitelist }
+        .distinctUntilChanged()
+        .map { pkgs -> ImmutableAppList(appsRepo.loadAppsByPackages(pkgs)) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ImmutableAppList())
+
+    /**
+     * 应用选择器全量列表（仅在打开 AppPickerScreen 时按需加载，不含 Drawable）。
+     */
+    private val _allInstalledApps = MutableStateFlow(ImmutableAppList())
+    val allInstalledApps: StateFlow<ImmutableAppList> = _allInstalledApps.asStateFlow()
 
     private val _appsLoading = MutableStateFlow(false)
     val appsLoading: StateFlow<Boolean> = _appsLoading.asStateFlow()
 
-    private val _remainingMs = MutableStateFlow(0L)
-    val remainingMs: StateFlow<Long> = _remainingMs.asStateFlow()
+    private val permissionRefreshTick = MutableStateFlow(0L)
 
-    private val _permissionHealth = MutableStateFlow(PermissionAndOemHelper.checkHealth(app))
-    val permissionHealth: StateFlow<PermissionHealth> = _permissionHealth.asStateFlow()
+    val permissionHealth: StateFlow<PermissionHealth> = combine(
+        FocusAccessibilityService.serviceConnectedFlow,
+        permissionRefreshTick
+    ) { _, _ ->
+        PermissionAndOemHelper.checkHealth(app)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        PermissionAndOemHelper.checkHealth(app)
+    )
 
     private val _focusNoticeMessage = MutableStateFlow<String?>(null)
     val focusNoticeMessage: StateFlow<String?> = _focusNoticeMessage.asStateFlow()
+    private var noticeDismissJob: Job? = null
 
-    init {
-        refreshInstalledApps()
-        startTickerLoop()
-    }
+    private fun computeTodayStartMs(): Long =
+        LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
-    private fun startTickerLoop() {
-        viewModelScope.launch {
-            while (isActive) {
-                val snap = sessionSnapshot.value
-                if (snap.status == SessionStatus.RUNNING) {
-                    val left = sessionManager.computeRemainingMs(snap)
-                    _remainingMs.value = left
-                    if (left <= 0L) {
-                        sessionManager.completeIfExpiredOrForce(forceComplete = false)
-                    }
-                } else {
-                    _remainingMs.value = 0L
-                }
-                delay(500L)
-            }
-        }
+    fun onForegroundResumed() {
+        refreshPermissions()
+        refreshTodayBoundaryIfNeeded()
+        syncBlockedBannerFromService()
     }
 
     fun refreshPermissions() {
-        _permissionHealth.value = PermissionAndOemHelper.checkHealth(app)
+        permissionRefreshTick.value = System.nanoTime()
     }
 
-    fun refreshInstalledApps(force: Boolean = false) {
+    fun refreshTodayBoundaryIfNeeded() {
+        val latest = computeTodayStartMs()
+        if (currentDayStartMs.value != latest) {
+            currentDayStartMs.value = latest
+        }
+    }
+
+    fun loadAllAppsForPicker(force: Boolean = false) {
+        if (!force && _allInstalledApps.value.items.isNotEmpty()) return
         viewModelScope.launch {
             _appsLoading.value = true
-            _installedApps.value = appsRepo.loadLaunchableApps(forceRefresh = force)
-            _appsLoading.value = false
+            try {
+                _allInstalledApps.value = ImmutableAppList(appsRepo.loadLaunchableApps(forceRefresh = force))
+            } finally {
+                _appsLoading.value = false
+            }
         }
     }
 
@@ -151,12 +170,25 @@ class SettleViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * 委托给 Application 级非可取消作用域发起原子专注启动，
+     * 杜绝 Activity/ViewModel 退出取消协程导致“点开启却未生效”。
+     */
     fun startFocus() {
+        val settings = userSettings.value
+        sessionManager.startSessionAsync(
+            durationMinutes = settings.selectedDurationMinutes,
+            whitelist = settings.savedWhitelist
+        )
+    }
+
+    fun computeRemainingMs(snap: ActiveSessionSnapshot = sessionSnapshot.value): Long {
+        return sessionManager.computeRemainingMs(snap)
+    }
+
+    fun onCountdownReachedZero() {
         viewModelScope.launch {
-            val minutes = selectedDurationMinutes.value
-            val whitelist = savedWhitelist.value
-            _remainingMs.value = minutes * 60_000L
-            sessionManager.startSession(minutes, whitelist)
+            sessionManager.completeIfExpiredOrForce(forceComplete = false)
         }
     }
 
@@ -190,23 +222,7 @@ class SettleViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveCustomBackdropFromUri(uri: Uri) {
         viewModelScope.launch {
-            val destPath = withContext(Dispatchers.IO) {
-                runCatching {
-                    // 清理旧自定义壁纸，并使用带时间戳的新文件名防止 Coil 缓存旧图
-                    app.filesDir.listFiles()?.forEach { file ->
-                        if (file.name.startsWith("custom_backdrop_")) {
-                            file.delete()
-                        }
-                    }
-                    val outFile = File(app.filesDir, "custom_backdrop_${System.currentTimeMillis()}.jpg")
-                    app.contentResolver.openInputStream(uri)?.use { input ->
-                        outFile.outputStream().use { output ->
-                            input.copyTo(output)
-                        }
-                    }
-                    outFile.absolutePath
-                }.getOrNull()
-            }
+            val destPath = backdropLoader.saveCompressedCustomBackdrop(uri)
             if (!destPath.isNullOrBlank()) {
                 preferences.setCustomBackdropPath(destPath)
             }
@@ -215,13 +231,7 @@ class SettleViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearCustomBackdrop() {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                app.filesDir.listFiles()?.forEach { file ->
-                    if (file.name.startsWith("custom_backdrop_")) {
-                        file.delete()
-                    }
-                }
-            }
+            backdropLoader.clearCustomBackdrops()
             preferences.setCustomBackdropPath(null)
         }
     }
@@ -234,7 +244,8 @@ class SettleViewModel(application: Application) : AndroidViewModel(application) 
 
     fun showFocusNotice(message: String) {
         _focusNoticeMessage.value = message
-        viewModelScope.launch {
+        noticeDismissJob?.cancel()
+        noticeDismissJob = viewModelScope.launch {
             delay(3_200L)
             if (_focusNoticeMessage.value == message) {
                 _focusNoticeMessage.value = null

@@ -11,8 +11,7 @@ import kotlinx.coroutines.launch
 class BootAndTimeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        val fromBoot = action == Intent.ACTION_BOOT_COMPLETED ||
-            action == Intent.ACTION_LOCKED_BOOT_COMPLETED
+        val fromBoot = action == Intent.ACTION_BOOT_COMPLETED
         val fromTime = action == Intent.ACTION_TIME_CHANGED ||
             action == Intent.ACTION_TIMEZONE_CHANGED
         if (!fromBoot && !fromTime) return

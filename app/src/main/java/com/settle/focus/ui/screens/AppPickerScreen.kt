@@ -17,10 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -42,13 +38,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.settle.focus.domain.InstalledAppInfo
+import com.settle.focus.domain.ImmutableAppList
 import com.settle.focus.ui.components.AppIconImage
+import com.settle.focus.ui.components.SettleIcons
 import com.settle.focus.ui.theme.SettleColors
 
 @Composable
 fun AppPickerScreen(
-    installedApps: List<InstalledAppInfo>,
+    installedApps: ImmutableAppList,
     isLoading: Boolean,
     initialSelected: Set<String>,
     onBack: () -> Unit,
@@ -58,16 +55,18 @@ fun AppPickerScreen(
     var searchQuery by remember { mutableStateOf("") }
     var draftSelection by remember(initialSelected) { mutableStateOf(initialSelected) }
 
-    val displayedApps = remember(installedApps, searchQuery, draftSelection) {
+    // 固定进入页面时的置顶排序锚点：勾选/取消时不再全列表重排或跳行，消除卡顿与视觉抖动
+    val baseOrderedApps = remember(installedApps, initialSelected) {
+        installedApps.items.sortedByDescending { it.packageName in initialSelected }
+    }
+
+    val displayedApps = remember(baseOrderedApps, searchQuery) {
         val query = searchQuery.trim().lowercase()
-        val filtered = if (query.isEmpty()) {
-            installedApps
+        if (query.isEmpty()) {
+            baseOrderedApps
         } else {
-            installedApps.filter {
-                it.label.lowercase().contains(query) || it.packageName.lowercase().contains(query)
-            }
+            baseOrderedApps.filter { it.searchKey.contains(query) }
         }
-        filtered.sortedByDescending { it.packageName in draftSelection }
     }
 
     Column(
@@ -87,7 +86,7 @@ fun AppPickerScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        imageVector = SettleIcons.ArrowBack,
                         contentDescription = "返回",
                         tint = palette.inkPrimary
                     )
@@ -112,7 +111,7 @@ fun AppPickerScreen(
             placeholder = { Text("搜索学习应用名称", color = palette.inkTertiary) },
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Outlined.Search,
+                    imageVector = SettleIcons.Search,
                     contentDescription = null,
                     tint = palette.inkTertiary
                 )
@@ -121,7 +120,7 @@ fun AppPickerScreen(
                 if (searchQuery.isNotEmpty()) {
                     IconButton(onClick = { searchQuery = "" }) {
                         Icon(
-                            imageVector = Icons.Outlined.Close,
+                            imageVector = SettleIcons.Close,
                             contentDescription = "清除搜索",
                             tint = palette.inkSecondary
                         )
@@ -158,7 +157,7 @@ fun AppPickerScreen(
                 color = palette.inkSecondary
             )
             Text(
-                text = "共 ${installedApps.size} 个应用",
+                text = "共 ${installedApps.items.size} 个应用",
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.inkTertiary
             )
@@ -168,7 +167,7 @@ fun AppPickerScreen(
         HorizontalDivider(color = palette.hairline, thickness = 0.8.dp)
 
         Box(modifier = Modifier.weight(1f)) {
-            if (isLoading && installedApps.isEmpty()) {
+            if (isLoading && installedApps.items.isEmpty()) {
                 CircularProgressIndicator(
                     color = palette.inkPrimary,
                     modifier = Modifier.align(Alignment.Center)
@@ -198,7 +197,7 @@ fun AppPickerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             AppIconImage(
-                                drawable = appInfo.icon,
+                                packageName = appInfo.packageName,
                                 contentDescription = appInfo.label,
                                 size = 40.dp,
                                 cornerRadius = 10.dp
