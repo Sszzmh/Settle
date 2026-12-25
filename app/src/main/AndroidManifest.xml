@@ -11,6 +11,10 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- 悬浮窗/上层显示权限：保障国产 ROM 解锁与返回桌面后稳定拉起倒计时页，并作为拦截兜底 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 应用使用情况访问权限：无状态读取前台应用包名/类名以执行专注锁应用（不受后台清理影响，永不出现无障碍故障） -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
     <!-- 手机重启后恢复未完成的专注会话 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- 轻微触觉反馈 -->

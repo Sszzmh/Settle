@@ -4,9 +4,11 @@ import com.settle.focus.domain.ActiveSessionSnapshot
 import com.settle.focus.domain.AppColorTheme
 import com.settle.focus.domain.FocusBackdrop
 import com.settle.focus.domain.InstalledAppInfo
+import com.settle.focus.domain.PermissionHealth
 import com.settle.focus.domain.SessionStatus
 import com.settle.focus.ui.components.formatDurationTimer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -46,5 +48,24 @@ class FocusTimerMathTest {
         val info = InstalledAppInfo(packageName = "com.Notability.App", label = "AnkiDroid")
         assertTrue(info.searchKey.contains("ankidroid"))
         assertTrue(info.searchKey.contains("com.notability.app"))
+    }
+
+    @Test
+    fun permissionHealth_coreReadyUsesUsageStatsWithoutRequiringAccessibility() {
+        val readyWithoutAccessibility = PermissionHealth(
+            usageStatsGranted = true,
+            accessibilityEnabled = false,
+            overlayGranted = true,
+            notificationGranted = true
+        )
+        assertTrue(readyWithoutAccessibility.coreReady)
+
+        val missingUsageStats = PermissionHealth(
+            usageStatsGranted = false,
+            accessibilityEnabled = true,
+            overlayGranted = true,
+            notificationGranted = true
+        )
+        assertFalse(missingUsageStats.coreReady)
     }
 }

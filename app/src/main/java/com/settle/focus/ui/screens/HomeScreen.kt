@@ -1,5 +1,6 @@
 package com.settle.focus.ui.screens
 
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -64,6 +65,7 @@ fun HomeScreen(
     permissionHealth: PermissionHealth,
     todayFocusedMs: Long,
     isStartingFocus: Boolean,
+    startCooldownUntilElapsedMs: Long = 0L,
     onSelectMinutes: (Int) -> Unit,
     onOpenAppPicker: () -> Unit,
     onOpenPermissions: () -> Unit,
@@ -366,10 +368,13 @@ fun HomeScreen(
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        // 底部核心 3：开始专注按钮（带防重入锁）
+        // 底部核心 3：开始专注按钮（带防重入锁 + 从专注/完成页返回后的 800ms 防误触冷却）
         Button(
             enabled = !isStartingFocus,
             onClick = {
+                if (SystemClock.elapsedRealtime() < startCooldownUntilElapsedMs) {
+                    return@Button
+                }
                 if (permissionHealth.coreReady) {
                     onStartFocus()
                 } else {

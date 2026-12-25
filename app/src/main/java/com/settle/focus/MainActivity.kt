@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -27,6 +28,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.settle.focus.domain.SessionStatus
 import com.settle.focus.service.FocusAccessibilityService
+import com.settle.focus.service.UsageStatsFocusGuard
 import com.settle.focus.ui.SettleViewModel
 import com.settle.focus.ui.screens.AppPickerScreen
 import com.settle.focus.ui.screens.FocusCompleteScreen
@@ -74,6 +76,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isInForeground = true
+        UsageStatsFocusGuard.onSettleMainResumed()
         FocusAccessibilityService.onSettleMainResumed()
         viewModel.onForegroundResumed()
     }
@@ -83,6 +86,7 @@ class MainActivity : ComponentActivity() {
         super.onPause()
         val app = application as? SettleApplication
         if (app?.sessionManager?.isFocusActive() == true) {
+            UsageStatsFocusGuard.onFocusScreenPaused()
             FocusAccessibilityService.onFocusScreenPaused()
         }
     }
@@ -126,11 +130,18 @@ private fun SettleAppRoot(viewModel: SettleViewModel) {
     val isStartingSession by viewModel.isStartingSession.collectAsStateWithLifecycle()
 
     var showPermissionsDuringFocus by rememberSaveable { mutableStateOf(false) }
+    var previousStatus by rememberSaveable { mutableStateOf(sessionSnapshot.status) }
+    var homeStartCooldownUntilMs by rememberSaveable { mutableStateOf(0L) }
 
     LaunchedEffect(sessionSnapshot.status) {
         if (sessionSnapshot.status != SessionStatus.RUNNING) {
             showPermissionsDuringFocus = false
         }
+        // 从专注完成页或专注中退出返回首页时，附加 800ms 防误触冷却窗口
+        if (sessionSnapshot.status == SessionStatus.IDLE && previousStatus != SessionStatus.IDLE) {
+            homeStartCooldownUntilMs = SystemClock.elapsedRealtime() + 800L
+        }
+        previousStatus = sessionSnapshot.status
     }
 
     val view = LocalView.current
@@ -173,7 +184,7 @@ private fun SettleAppRoot(viewModel: SettleViewModel) {
                         customBackdropPath = userSettings.customBackdropPath,
                         keepScreenOn = userSettings.keepScreenOn,
                         remainingEarlyExits = userSettings.remainingEarlyExits,
-                        accessibilityHealthy = permissionHealth.accessibilityEnabled,
+                        accessibilityHealthy = permissionHealth.coreReady,
                         noticeMessage = focusNoticeMessage,
                         onLaunchApp = { pkg -> viewModel.launchWhitelistedApp(pkg) },
                         onSelectBackdrop = { viewModel.selectBackdrop(it) },
@@ -198,7 +209,8 @@ private fun SettleAppRoot(viewModel: SettleViewModel) {
                     viewModel = viewModel,
                     userSettings = userSettings,
                     permissionHealth = permissionHealth,
-                    isStartingSession = isStartingSession
+                    isStartingSession = isStartingSession,
+                    homeStartCooldownUntilMs = homeStartCooldownUntilMs
                 )
             }
         }
@@ -210,7 +222,8 @@ private fun IdleNavigationHost(
     viewModel: SettleViewModel,
     userSettings: com.settle.focus.domain.UserSettings,
     permissionHealth: com.settle.focus.domain.PermissionHealth,
-    isStartingSession: Boolean
+    isStartingSession: Boolean,
+    homeStartCooldownUntilMs: Long
 ) {
     val navController = rememberNavController()
 
@@ -228,6 +241,7 @@ private fun IdleNavigationHost(
                 permissionHealth = permissionHealth,
                 todayFocusedMs = todayFocusedMs,
                 isStartingFocus = isStartingSession,
+                startCooldownUntilElapsedMs = homeStartCooldownUntilMs,
                 onSelectMinutes = { viewModel.selectDurationMinutes(it) },
                 onOpenAppPicker = {
                     viewModel.loadAllAppsForPicker(force = false)

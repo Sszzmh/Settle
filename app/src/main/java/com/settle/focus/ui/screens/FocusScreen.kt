@@ -222,7 +222,7 @@ fun FocusScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "无障碍守护已中断，点击一键恢复应用限制",
+                            text = "专注守护权限未就绪，点击一键恢复应用限制",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.statusWarn
                         )

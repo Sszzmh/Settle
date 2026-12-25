@@ -109,6 +109,7 @@ enum class OemBrand(val displayName: String) {
 
 @Immutable
 data class PermissionHealth(
+    val usageStatsGranted: Boolean = false,
     val accessibilityEnabled: Boolean = false,
     val overlayGranted: Boolean = false,
     val notificationGranted: Boolean = true,
@@ -116,5 +117,5 @@ data class PermissionHealth(
     val ignoringBatteryOptimizations: Boolean = false
 ) {
     val coreReady: Boolean
-        get() = accessibilityEnabled && overlayGranted && notificationGranted
+        get() = usageStatsGranted && overlayGranted && notificationGranted
 }

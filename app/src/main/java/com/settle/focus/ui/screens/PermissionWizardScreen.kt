@@ -153,17 +153,17 @@ fun PermissionWizardScreen(
             }
 
             PermissionStepItem(
-                title = "无障碍专注守护",
-                subtitle = "识别非白名单应用与桌面切换，精准放行白名单应用、系统电话及微信/QQ 音视频来电。",
-                granted = health.accessibilityEnabled,
+                title = "应用使用情况访问",
+                subtitle = "仅在专注期间本地识别当前前台应用，放行白名单、系统电话及微信/QQ 音视频来电。一次授权永久有效，不受后台清理影响。",
+                granted = health.usageStatsGranted,
                 requiredTag = "必需",
                 actionLabel = "去开启",
-                onClick = { showAccessibilityDisclosure = true }
+                onClick = { PermissionAndOemHelper.openUsageStatsSettings(context) }
             )
 
             PermissionStepItem(
                 title = "悬浮窗 / 上层显示",
-                subtitle = "保障解锁屏幕与返回桌面时第一时间稳定拉起倒计时页，同时确保白名单应用悬浮窗正常运作。",
+                subtitle = "保障解锁屏幕与切到非白名单应用时第一时间弹出专注护盾并拉回倒计时页，同时确保白名单应用悬浮窗正常运作。",
                 granted = health.overlayGranted,
                 requiredTag = "必需",
                 actionLabel = "去开启",
@@ -290,33 +290,14 @@ fun PermissionWizardScreen(
                 }
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !health.accessibilityEnabled) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = palette.surfaceMuted,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = "Android 13+ 安装 APK 遇到「受限设置」开关灰显？",
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                            color = palette.inkPrimary
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "点击下方按钮进入 Settle 应用信息 → 点击右上角三个点 → 允许受限设置 → 返回即可正常打开无障碍开关。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.inkSecondary
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        TextButton(
-                            onClick = { PermissionAndOemHelper.openAppDetailsSettings(context) }
-                        ) {
-                            Text("打开 Settle 应用信息", color = palette.inkPrimary)
-                        }
-                    }
-                }
-            }
+            PermissionStepItem(
+                title = "无障碍分屏增强（可选）",
+                subtitle = "日常锁应用已由「应用使用情况访问 + 悬浮窗」稳定完成，无需开启无障碍；仅在需要拦截极端分屏双开时可选开启。",
+                granted = health.accessibilityEnabled,
+                requiredTag = "可选",
+                actionLabel = "去配置",
+                onClick = { showAccessibilityDisclosure = true }
+            )
 
             Spacer(modifier = Modifier.height(12.dp))
         }

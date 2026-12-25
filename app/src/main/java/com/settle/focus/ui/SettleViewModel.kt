@@ -14,6 +14,7 @@ import com.settle.focus.domain.PermissionHealth
 import com.settle.focus.domain.UserSettings
 import com.settle.focus.permissions.PermissionAndOemHelper
 import com.settle.focus.service.FocusAccessibilityService
+import com.settle.focus.service.UsageStatsFocusGuard
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -206,6 +207,7 @@ class SettleViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun launchWhitelistedApp(packageName: String): Boolean {
+        UsageStatsFocusGuard.markLaunchingWhitelistedApp()
         FocusAccessibilityService.markLaunchingWhitelistedApp()
         val ok = appsRepo.launchApp(packageName)
         if (!ok) {
@@ -238,6 +240,7 @@ class SettleViewModel(application: Application) : AndroidViewModel(application) 
 
     fun showBlockedAppBanner(label: String?) {
         if (label.isNullOrBlank()) return
+        UsageStatsFocusGuard.clearBlockedNotice()
         FocusAccessibilityService.clearBlockedNotice()
         showFocusNotice("专注中，暂不开放 $label")
     }
@@ -254,9 +257,16 @@ class SettleViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun syncBlockedBannerFromService() {
+        val now = System.currentTimeMillis()
+        val usageLabel = UsageStatsFocusGuard.lastBlockedAppLabel
+        val usageTs = UsageStatsFocusGuard.lastBlockedTimestampMs
+        if (!usageLabel.isNullOrBlank() && now - usageTs < 4_000L) {
+            showBlockedAppBanner(usageLabel)
+            return
+        }
         val label = FocusAccessibilityService.lastBlockedAppLabel
         val ts = FocusAccessibilityService.lastBlockedTimestampMs
-        if (!label.isNullOrBlank() && System.currentTimeMillis() - ts < 4_000L) {
+        if (!label.isNullOrBlank() && now - ts < 4_000L) {
             showBlockedAppBanner(label)
         }
     }

@@ -562,7 +562,10 @@ class FocusAccessibilityService : AccessibilityService() {
         }
 
         if (forceShowShield) {
-            showShieldOnMainThread(remainingMs, reasonText)
+            // UsageStats 主引擎活跃时由其统一管理单层全屏护盾，避免双浮层叠加
+            if (!UsageStatsFocusGuard.isGuardRunning) {
+                showShieldOnMainThread(remainingMs, reasonText)
+            }
         }
 
         val nowElapsed = SystemClock.elapsedRealtime()

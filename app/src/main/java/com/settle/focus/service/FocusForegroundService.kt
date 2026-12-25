@@ -141,12 +141,13 @@ class FocusForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var completionJob: Job? = null
     private var unlockReceiverRegistered = false
+    private var usageStatsGuard: UsageStatsFocusGuard? = null
 
     private val unlockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != Intent.ACTION_USER_PRESENT) return
-            // 无障碍服务存活时由其统一原子处理护盾与拉起，避免双发 startActivity 抢跑
-            if (FocusAccessibilityService.isServiceConnected) return
+            // UsageStats 主守护或无障碍服务存活时由其统一原子处理护盾与拉起，避免双发 startActivity 抢跑
+            if (UsageStatsFocusGuard.isGuardRunning || FocusAccessibilityService.isServiceConnected) return
 
             val app = application as SettleApplication
             if (!app.sessionManager.isFocusActive()) return
@@ -156,7 +157,9 @@ class FocusForegroundService : Service() {
     }
 
     private fun isPhoneOrVoipCallActive(context: Context): Boolean {
-        if (FocusAccessibilityService.isCurrentlyInVoipCall()) return true
+        if (UsageStatsFocusGuard.isCurrentlyInVoipCall() || FocusAccessibilityService.isCurrentlyInVoipCall()) {
+            return true
+        }
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
         val mode = audioManager.mode
         return mode == AudioManager.MODE_RINGTONE ||
@@ -173,6 +176,8 @@ class FocusForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             completionJob?.cancel()
+            usageStatsGuard?.stop()
+            usageStatsGuard = null
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -191,6 +196,8 @@ class FocusForegroundService : Service() {
                 if (snap.status == SessionStatus.RUNNING) {
                     app.sessionManager.completeIfExpiredOrForce(forceComplete = false)
                 }
+                usageStatsGuard?.stop()
+                usageStatsGuard = null
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return@launch
@@ -199,8 +206,16 @@ class FocusForegroundService : Service() {
             // 以真实持久化快照校正通知栏 Chronometer 终点
             refreshNotification(this@FocusForegroundService, remaining)
 
+            // 启动无状态 UsageStats + 悬浮窗主守护引擎（仅专注期运行）
+            if (usageStatsGuard == null) {
+                usageStatsGuard = UsageStatsFocusGuard(this@FocusForegroundService, app)
+            }
+            usageStatsGuard?.start()
+
             // 单次精准挂起直到到期（零周期轮询）
             delay(remaining)
+            usageStatsGuard?.stop()
+            usageStatsGuard = null
             app.sessionManager.completeIfExpiredOrForce(forceComplete = false)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -248,6 +263,8 @@ class FocusForegroundService : Service() {
 
     override fun onDestroy() {
         completionJob?.cancel()
+        usageStatsGuard?.stop()
+        usageStatsGuard = null
         serviceScope.cancel()
         if (unlockReceiverRegistered) {
             runCatching { unregisterReceiver(unlockReceiver) }

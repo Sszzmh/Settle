@@ -9,7 +9,7 @@
 ## 核心特性
 
 - **纯白名单、不设上限**：自动记忆上次勾选的学习应用并随时可编辑；专注期间仅开放白名单应用，桌面、多任务最近列表及未授权第三方应用均默认拦截。
-- **全屏无障碍护盾 + 专属应用启动台**：专注期间锁屏解锁或尝试返回桌面，立刻由 `TYPE_ACCESSIBILITY_OVERLAY` 全屏护盾与倒计时页接管（免疫 Android 14/15 BAL 后台启动限制）；在倒计时页内一键启动白名单学习应用，不遮挡输入法与白名单应用自身悬浮窗。
+- **无状态 `UsageStats` + 悬浮窗守护引擎（免无障碍、永不报故障）**：专注期间由 `FocusForegroundService` 驱动 `UsageStatsFocusGuard` 读取前台包名/类名，切到非白名单应用、桌面或多任务时立刻弹出全屏 `TYPE_APPLICATION_OVERLAY` 护盾并拉回倒计时页；权限一次授予永久有效，彻底摆脱国产 ROM 后台清理导致无障碍显示「此服务出现故障」的问题（无障碍降级为可选分屏增强）。在倒计时页内一键启动白名单学习应用，不遮挡输入法与白名单应用自身悬浮窗。
 - **两条不可触碰的通信底线**：
   - **系统电话与紧急呼叫** 100% 畅通；
   - **微信 / QQ / TIM 语音与视频来电及通话界面**精细豁免（即使微信/QQ 不在白名单内，日常聊天与朋友圈被拦截，但音视频来电可正常接听）。
@@ -30,6 +30,7 @@
 | **v1.1.0** | 2026-12-20 | 设置体系与国产 ROM 兼容 | • 新增独立「设置」页与 4 套克制主界面配色（暖纸 / 极简白 / 深邃黑 / 冷石）<br/>• 支持相册自定义专注壁纸，并在专注进行中锁定相册入口防分心<br/>• 新增「倒计时页屏幕常亮」「专注完成震动提醒」开关与月度额度展示<br/>• 修复国产 ROM 关联启动/防拉起安全弹窗被误拦截的问题 | 已归档 |
 | **v1.2.0** | 2026-12-21 | 铁壁锁机防逃逸加固 | • 引入全屏原生无障碍护盾浮层（`TYPE_ACCESSIBILITY_OVERLAY`），彻底解决 Android 14/15 与国产 ROM 静默拦截后台 `startActivity`（BAL 限制）导致的逃逸问题<br/>• 新增息屏解锁强制回倒计时锁（`ACTION_SCREEN_OFF` / `ACTION_USER_PRESENT`）<br/>• 支持 `TYPE_WINDOW_STATE_CHANGED \| TYPE_WINDOWS_CHANGED` 双事件与分屏/小窗多窗口逃逸检测 | [Settle-v1.2.0-release.apk](release/Settle-v1.2.0-release.apk) (3.14 MB) |
 | **v2.0.0** | 2026-12-22 | **底层架构 100x 效能重构 & 稳定性根治** | • **空闲态零唤醒零 IPC**：非专注态通过运行期 `setServiceInfo(eventTypes = 0, flags = 0)` 让 SystemServer 零事件投递，彻底移除永久 750ms Watchdog，根治 vivo/OriginOS 等国产系统省电引擎反复关闭无障碍开关<br/>• **根治点开启专注白屏卡顿与未生效 Bug**：合并为单次原子 DataStore 落盘 + Application 级非可取消作用域 + `Mutex` 并发状态机 + 确定性三态根容器（彻底消除双写旧 `IDLE` 覆写、`viewModelScope` 取消、`NavHost.popUpTo(0)` 露白底与主线程扫包卡死）<br/>• **热路径 0 Binder IPC**：缓存开机 `BOOT_COUNT`、合并单次 `getWindows()`、`WhitelistPolicy` 全后台异步刷新并修复无图标系统包放行漏洞、前台服务改为单次精准 `delay(remaining)` 替代 5s/1s 轮询<br/>• **UI 零卡顿重组隔离**：移除全局 500ms Ticker，拆出 1Hz 整秒对齐叶子倒计时组件；全数据模型 `@Immutable` 化；冷启动不再扫全机 200+ 图标，改为 4MB 异步 `AppIconCache` + 按需采样 `BackdropImageLoader`<br/>• **极简瘦身**：移除 `coil-compose`（含 OkHttp3）与 `material-icons-extended`，Room 增加 `endedAtWallMs` 索引（Schema v2 自动迁移），修复今日统计跨午夜不归零，APK 体积直降 **43.8%** | [Settle-v2.0.0-release.apk](release/Settle-v2.0.0-release.apk) (1.76 MB) |
+| **v2.1.0** | 2026-12-25 | **无障碍解耦重构 & 完成页防误触** | • **无状态 `UsageStats + 悬浮窗` 主守护引擎**：新增 `UsageStatsFocusGuard`（基于 `PACKAGE_USAGE_STATS` AppOps 权限），将锁应用核心守护从易被系统杀进程打入 `mCrashedServices`（「此服务出现故障」）的 `AccessibilityService` 彻底解耦；空闲态 0 服务 0 轮询，进程被后台清理后权限永不失效，锁应用、白名单、桌面拦截、息屏解锁拉回与微信/QQ 音视频通话豁免 100% 保持<br/>• **权限向导瘦身**：必选项改为「应用使用情况访问 + 悬浮窗 + 通知」，移除无障碍必选门禁与受限设置冗长提示，无障碍降级为可选分屏增强<br/>• **完成页与首页防误触双保险**：将专注完成页「返回首页」按钮居中上移至文案下方，与首页底部全宽「开始专注」按钮物理错位 160dp+，并增加完成页单次点击锁与返回首页 800ms 启动冷却，彻底杜绝连点误触开启新一轮专注 | [Settle-v2.1.0-release.apk](release/Settle-v2.1.0-release.apk) (1.76 MB) |
 
 ---
 
@@ -47,31 +48,31 @@
 
 ---
 
-## 系统架构概览（v2.0.0）
+## 系统架构概览（v2.1.0）
 
 ```mermaid
 flowchart TB
     SM["FocusSessionManager<br/>单源并发引擎 · Mutex · 原子 DataStore · BOOT_COUNT 缓存"]
     WP["WhitelistPolicy<br/>后台 IO 刷新 · 不可变内存快照 · 热路径 0 IPC"]
-    ACC["FocusAccessibilityService<br/>IDLE: setServiceInfo(0) 零唤醒<br/>RUNNING: 纯事件驱动 + 单次 windows() + 护盾自驱 1Hz"]
-    FGS["FocusForegroundService<br/>先 startForeground 再等初始化屏障 · 单次精准 delay"]
-    UI["SettleAppRoot (确定性三态容器)<br/>1Hz 叶子倒计时 · 异步 AppIconCache · 零 Coil 采样解码器"]
+    FGS["FocusForegroundService + UsageStatsFocusGuard<br/>专注期主守护引擎：亮屏 380ms 增量 UsageEvents · 息屏挂起 · 全屏悬浮护盾"]
+    ACC["FocusAccessibilityService（可选增强）<br/>不阻塞启动 · 非专注期零唤醒 · 可选用于分屏多窗口补充"]
+    UI["SettleAppRoot (确定性三态容器)<br/>1Hz 叶子倒计时 · 完成页空间错位 + 800ms 冷却 · 异步 AppIconCache"]
 
-    SM -->|RUNNING/IDLE 动态切换| ACC
-    SM -->|单次挂起 + AlarmManager| FGS
+    SM -->|RUNNING 启停 + 单次挂起 + AlarmManager| FGS
+    SM -->|可选增强| ACC
     SM -->|StateFlow| UI
+    WP -->|O(1) 内存决策| FGS
     WP -->|O(1) 内存决策| ACC
 ```
 
 ---
 
-## 国产机型保活建议（尤其是 vivo / OriginOS、小米 / HyperOS 等）
+## 国产机型权限与保活建议（vivo / OriginOS、小米 / HyperOS 等）
 
-尽管 v2.0.0 已在底层实现**非专注态零后台唤醒与零 IPC**，显著降低了被系统省电引擎误杀的概率，但在国产深度定制 ROM 上仍建议一次性完成以下配置以确保长期稳定：
+v2.1.0 起已默认切换为无状态 **`UsageStats`（应用使用情况访问）+ 悬浮窗** 主守护引擎，**无需开启无障碍服务**，即便非专注期进程被系统后台清理，下次打开依然直接就绪、永不出现「此服务出现故障」。首次使用建议按向导完成以下一次性配置：
 
-1. 在应用内「权限与守护向导」中开启 **无障碍专注守护、悬浮窗、通知、精准闹钟**；
-2. 点击向导底部 **后台弹出/自启动** 与 **电池无限制**，开启「允许自启动」并将电池策略设为「允许后台高耗电 / 无限制」；
-3. 在系统最近任务（多任务列表）中锁定 **Settle** 卡片，避免一键清理将系统无障碍开关重置。
+1. 在应用内「权限与守护向导」中开启 **应用使用情况访问、悬浮窗、通知、精准闹钟**；
+2. 点击向导底部 **后台弹出/自启动** 与 **电池无限制**，开启「允许自启动」与「后台弹出界面」，并将电池策略设为「允许后台高耗电 / 无限制」，确保专注进行中锁屏解锁可第一时间拉回倒计时页。
 
 ---
 
@@ -89,5 +90,12 @@ flowchart TB
 ```
 
 构建产物位于 `app/build/outputs/apk/`，历史与最新正式安装包均归档在 `release/` 目录：
-- `release/Settle-v2.0.0-release.apk`（推荐）
+- `release/Settle-v2.1.0-release.apk`（推荐）
+- `release/Settle-v2.0.0-release.apk`（历史版本保留）
 - `release/Settle-v1.2.0-release.apk`（历史版本保留）
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。

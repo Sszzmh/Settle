@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -27,7 +28,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,20 +52,21 @@ fun FocusCompleteScreen(
 ) {
     val palette = SettleColors.current
     val minutes = (completedDurationMs / 60_000L).coerceAtLeast(1L)
+    var exiting by remember { mutableStateOf(false) }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.bg)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 28.dp, vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
+        contentAlignment = Alignment.Center
     ) {
-        Spacer(modifier = Modifier.height(1.dp))
-
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(bottom = 56.dp)
+        ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -94,20 +99,29 @@ fun FocusCompleteScreen(
                 color = palette.inkSecondary,
                 textAlign = TextAlign.Center
             )
-        }
 
-        Button(
-            onClick = onDone,
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = palette.accent,
-                contentColor = palette.onAccent
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-        ) {
-            Text(text = "返回首页", style = MaterialTheme.typography.labelLarge)
+            Spacer(modifier = Modifier.height(40.dp))
+
+            // 按钮居中收拢在文案下方，与首页最底部的全宽「开始专注」物理错位 160dp+，防止连点误触
+            Button(
+                enabled = !exiting,
+                onClick = {
+                    if (!exiting) {
+                        exiting = true
+                        onDone()
+                    }
+                },
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.accent,
+                    contentColor = palette.onAccent
+                ),
+                modifier = Modifier
+                    .widthIn(min = 188.dp)
+                    .height(50.dp)
+            ) {
+                Text(text = "返回首页", style = MaterialTheme.typography.labelLarge)
+            }
         }
     }
 }

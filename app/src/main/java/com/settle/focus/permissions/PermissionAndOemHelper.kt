@@ -3,6 +3,7 @@ package com.settle.focus.permissions
 import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.AlarmManager
+import android.app.AppOpsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -10,6 +11,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import androidx.core.content.ContextCompat
@@ -34,12 +36,37 @@ object PermissionAndOemHelper {
 
     fun checkHealth(context: Context): PermissionHealth {
         return PermissionHealth(
+            usageStatsGranted = isUsageStatsGranted(context),
             accessibilityEnabled = isAccessibilityServiceEnabled(context),
             overlayGranted = Settings.canDrawOverlays(context),
             notificationGranted = isNotificationGranted(context),
             exactAlarmGranted = isExactAlarmGranted(context),
             ignoringBatteryOptimizations = isIgnoringBatteryOptimizations(context)
         )
+    }
+
+    fun isUsageStatsGranted(context: Context): Boolean {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+        }
+        return if (mode == AppOpsManager.MODE_DEFAULT) {
+            context.checkCallingOrSelfPermission(Manifest.permission.PACKAGE_USAGE_STATS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            mode == AppOpsManager.MODE_ALLOWED
+        }
     }
 
     fun isAccessibilityServiceEnabled(context: Context): Boolean {
@@ -77,6 +104,18 @@ object PermissionAndOemHelper {
     fun isIgnoringBatteryOptimizations(context: Context): Boolean {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
         return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    fun openUsageStatsSettings(context: Context) {
+        val packageIntent = Intent(
+            Settings.ACTION_USAGE_ACCESS_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        )
+        startSafe(context, packageIntent) {
+            startSafe(context, Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) {
+                openAppDetailsSettings(context)
+            }
+        }
     }
 
     fun openAccessibilitySettings(context: Context) {

@@ -23,7 +23,8 @@ import com.settle.focus.ui.components.formatDurationTimer
 class FocusShieldOverlay(
     private val serviceContext: Context,
     private val remainingMsProvider: () -> Long,
-    private val onReturnToSettleClick: () -> Unit
+    private val onReturnToSettleClick: () -> Unit,
+    private val useAccessibilityOverlay: Boolean = true
 ) {
     private val windowManager =
         serviceContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -85,7 +86,9 @@ class FocusShieldOverlay(
         }
 
         val preferredTypes = buildList {
-            add(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+            if (useAccessibilityOverlay) {
+                add(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+            }
             if (Settings.canDrawOverlays(serviceContext)) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     add(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
