@@ -79,9 +79,9 @@ class UsageStatsFocusGuard(
             return (SystemClock.elapsedRealtime() - lastVoipActiveElapsedMs) < VOIP_GRACE_WINDOW_MS
         }
 
-        private const val POLL_INTERVAL_MS = 380L
+        private const val POLL_INTERVAL_MS = 350L
         private const val INITIAL_LOOKBACK_MS = 10 * 60_000L
-        private const val INCREMENTAL_OVERLAP_MS = 500L
+        private const val INCREMENTAL_OVERLAP_MS = 1_500L
         private const val REDIRECT_DEBOUNCE_MS = 450L
         private const val VOIP_GRACE_WINDOW_MS = 12_000L
         private const val WHITELIST_LAUNCH_GRACE_MS = 2_200L

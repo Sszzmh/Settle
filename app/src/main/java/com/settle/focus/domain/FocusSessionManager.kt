@@ -77,7 +77,10 @@ class FocusSessionManager(
 
     fun currentBootCount(): Int = cachedBootCount
 
-    suspend fun awaitInitializedSnapshot(): ActiveSessionSnapshot = initialLoadDeferred.await()
+    suspend fun awaitInitializedSnapshot(): ActiveSessionSnapshot {
+        initialLoadDeferred.await()
+        return _snapshot.value
+    }
 
     fun computeRemainingMs(
         snap: ActiveSessionSnapshot = _snapshot.value,
