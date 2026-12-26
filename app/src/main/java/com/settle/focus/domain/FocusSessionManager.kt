@@ -16,6 +16,7 @@ import com.settle.focus.data.FocusHistoryEntity
 import com.settle.focus.data.SessionPreferences
 import com.settle.focus.receiver.FocusAlarmReceiver
 import com.settle.focus.service.FocusForegroundService
+import com.settle.focus.service.UsageStatsFocusGuard
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,12 +65,13 @@ class FocusSessionManager(
 
     init {
         scope.launch {
-            preferences.sessionSnapshotFlow.collect { stored ->
-                stateMutex.withLock {
+            val stored = preferences.readSnapshotOnce()
+            stateMutex.withLock {
+                // 仅在尚未被 startSession 等本地状态跃迁初始化时载入持久化快照，
+                // 杜绝旧 IDLE 快照迟到覆写正在启动的 RUNNING 状态导致前台守护服务自停
+                if (!initialLoadDeferred.isCompleted) {
                     _snapshot.value = stored
-                    if (!initialLoadDeferred.isCompleted) {
-                        initialLoadDeferred.complete(stored)
-                    }
+                    initialLoadDeferred.complete(stored)
                 }
             }
         }
@@ -103,6 +105,16 @@ class FocusSessionManager(
         val snap = _snapshot.value
         if (snap.status != SessionStatus.RUNNING) return false
         return computeRemainingMs(snap) > 0L
+    }
+
+    /**
+     * 当专注处于 RUNNING 且仍有剩余时间、但主守护引擎未运行时（如被系统回收重启或恢复前台），
+     * 自动补拉前台守护服务，确保白名单退出返回与非白名单拦截不失效。
+     */
+    fun ensureForegroundGuardRunningIfActive() {
+        if (isFocusActive() && !UsageStatsFocusGuard.isGuardRunning) {
+            startForegroundTimerService()
+        }
     }
 
     /**

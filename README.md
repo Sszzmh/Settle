@@ -32,6 +32,7 @@
 | **v2.0.0** | 2026-12-22 | **底层架构 100x 效能重构 & 稳定性根治** | • **空闲态零唤醒零 IPC**：非专注态通过运行期 `setServiceInfo(eventTypes = 0, flags = 0)` 让 SystemServer 零事件投递，彻底移除永久 750ms Watchdog，根治 vivo/OriginOS 等国产系统省电引擎反复关闭无障碍开关<br/>• **根治点开启专注白屏卡顿与未生效 Bug**：合并为单次原子 DataStore 落盘 + Application 级非可取消作用域 + `Mutex` 并发状态机 + 确定性三态根容器（彻底消除双写旧 `IDLE` 覆写、`viewModelScope` 取消、`NavHost.popUpTo(0)` 露白底与主线程扫包卡死）<br/>• **热路径 0 Binder IPC**：缓存开机 `BOOT_COUNT`、合并单次 `getWindows()`、`WhitelistPolicy` 全后台异步刷新并修复无图标系统包放行漏洞、前台服务改为单次精准 `delay(remaining)` 替代 5s/1s 轮询<br/>• **UI 零卡顿重组隔离**：移除全局 500ms Ticker，拆出 1Hz 整秒对齐叶子倒计时组件；全数据模型 `@Immutable` 化；冷启动不再扫全机 200+ 图标，改为 4MB 异步 `AppIconCache` + 按需采样 `BackdropImageLoader`<br/>• **极简瘦身**：移除 `coil-compose`（含 OkHttp3）与 `material-icons-extended`，Room 增加 `endedAtWallMs` 索引（Schema v2 自动迁移），修复今日统计跨午夜不归零，APK 体积直降 **43.8%** | [Settle-v2.0.0-release.apk](release/Settle-v2.0.0-release.apk) (1.76 MB) |
 | **v2.1.0** | 2026-12-25 | **无障碍解耦重构 & 完成页防误触** | • **无状态 `UsageStats + 悬浮窗` 主守护引擎**：新增 `UsageStatsFocusGuard`（基于 `PACKAGE_USAGE_STATS` AppOps 权限），将锁应用核心守护从易被系统杀进程打入 `mCrashedServices`（「此服务出现故障」）的 `AccessibilityService` 彻底解耦；空闲态 0 服务 0 轮询，进程被后台清理后权限永不失效，锁应用、白名单、桌面拦截、息屏解锁拉回与微信/QQ 音视频通话豁免 100% 保持<br/>• **权限向导瘦身**：必选项改为「应用使用情况访问 + 悬浮窗 + 通知」，移除无障碍必选门禁与受限设置冗长提示，无障碍降级为可选分屏增强<br/>• **完成页与首页防误触双保险**：将专注完成页「返回首页」按钮居中上移至文案下方，与首页底部全宽「开始专注」按钮物理错位 160dp+，并增加完成页单次点击锁与返回首页 800ms 启动冷却，彻底杜绝连点误触开启新一轮专注 | [Settle-v2.1.0-release.apk](release/Settle-v2.1.0-release.apk) (1.76 MB) |
 | **v2.1.1** | 2026-12-25 | **修复前台守护服务启动 1ms 自停致命 Bug** | • **根治 `FocusForegroundService` 热启动自杀 Bug**：修复 `FocusSessionManager.awaitInitializedSnapshot()` 误返回 `CompletableDeferred` 冻结的初次 `IDLE` 快照，导致前台服务在开启专注 1ms 后即调用 `stopSelf()`、`UsageStatsFocusGuard` 未启动及通知栏倒计时闪退的问题<br/>• **增强 `UsageEvents` 增量采样窗口**：将轮询周期微调至 `350ms`、增量重叠窗口放宽至 `1500ms`，进一步提升切出拦截响应可靠性 | [Settle-v2.1.1-release.apk](release/Settle-v2.1.1-release.apk) (1.76 MB) |
+| **v2.1.2** | 2026-12-26 | **修复退出白名单后无法自动返回专注页问题** | • **新增 `ForegroundUsageTracker` 前台退出状态机**：同时消费 `ACTIVITY_RESUMED`、`ACTIVITY_PAUSED` 与 `ACTIVITY_STOPPED` 事件，解决国产 ROM 桌面与手势导航未上报 Launcher `RESUMED` 导致前台滞留在白名单包名、退出后无法返回且可打开非白名单应用的问题，同时通过 `className` 匹配与过渡宽限期避免白名单应用内切页误杀<br/>• **修复增量重叠窗口与旧事件重放**：不再误丢重叠窗口内晚刷盘事件，并在 Settle 恢复前台时推进时间下界防旧白名单事件覆写，支持墙钟回拨游标自愈<br/>• **加固拉回重试与会话状态一致性**：护盾展示期间增加节流自动拉回重试，修复 `FocusSessionManager` 初始 `IDLE` 快照竞态覆写 `RUNNING` 风险，并在 `MainActivity.onResume` 补拉前台守护服务 | [Settle-v2.1.2-release.apk](release/Settle-v2.1.2-release.apk) (1.76 MB) |
 
 ---
 
@@ -91,7 +92,8 @@ v2.1.0 起已默认切换为无状态 **`UsageStats`（应用使用情况访问�
 ```
 
 构建产物位于 `app/build/outputs/apk/`，历史与最新正式安装包均归档在 `release/` 目录：
-- `release/Settle-v2.1.1-release.apk`（推荐）
+- `release/Settle-v2.1.2-release.apk`（推荐）
+- `release/Settle-v2.1.1-release.apk`（历史版本保留）
 - `release/Settle-v2.1.0-release.apk`（历史版本保留）
 - `release/Settle-v2.0.0-release.apk`（历史版本保留）
 - `release/Settle-v1.2.0-release.apk`（历史版本保留）

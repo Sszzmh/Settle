@@ -65,8 +65,9 @@ class UsageStatsFocusGuard(
             activeInstance?.get()?.let { guard ->
                 guard.requireReturnToMainAfterUnlock = false
                 guard.pendingReturnAfterUnlock = false
-                guard.lastForegroundPackage = guard.serviceContext.packageName
-                guard.lastForegroundClass = MainActivity::class.java.name
+                guard.autoLaunchRetryCount = 0
+                guard.lastBlockedTargetKey = null
+                guard.usageTracker.onSettleResumed(System.currentTimeMillis())
                 guard.hideShieldOnMainThread()
             }
         }
@@ -75,14 +76,34 @@ class UsageStatsFocusGuard(
             activeInstance?.get()?.schedulePostPauseGuardCheck()
         }
 
+        /**
+         * 可选无障碍增强在检测到非白名单/桌面/多任务时同步通知主守护，
+         * 避免无障碍因主守护存活而跳过护盾时出现漏拦。
+         */
+        fun onExternalBlockDetected(blockedPackage: String?, reasonText: String) {
+            activeInstance?.get()?.let { guard ->
+                if (!guard.running) return
+                guard.mainHandler.post {
+                    if (!guard.running || !guard.app.sessionManager.isFocusActive()) return@post
+                    if (MainActivity.isInForeground || guard.isPhoneOrVoipCallActive()) return@post
+                    guard.enforceReturnToSettle(
+                        blockedPackage = blockedPackage,
+                        reasonText = reasonText,
+                        forceShowShield = true,
+                        allowAutoStartActivity = true
+                    )
+                }
+            }
+        }
+
         fun isCurrentlyInVoipCall(): Boolean {
             return (SystemClock.elapsedRealtime() - lastVoipActiveElapsedMs) < VOIP_GRACE_WINDOW_MS
         }
 
         private const val POLL_INTERVAL_MS = 350L
-        private const val INITIAL_LOOKBACK_MS = 10 * 60_000L
-        private const val INCREMENTAL_OVERLAP_MS = 1_500L
         private const val REDIRECT_DEBOUNCE_MS = 450L
+        private const val SHIELD_RETRY_LAUNCH_INTERVAL_MS = 900L
+        private const val MAX_AUTO_LAUNCH_RETRIES = 3
         private const val VOIP_GRACE_WINDOW_MS = 12_000L
         private const val WHITELIST_LAUNCH_GRACE_MS = 2_200L
     }
@@ -116,10 +137,13 @@ class UsageStatsFocusGuard(
     @Volatile
     private var requireReturnToMainAfterUnlock = false
 
-    private var lastEventCursorWallMs: Long = 0L
-    private var lastForegroundPackage: String? = null
-    private var lastForegroundClass: String? = null
+    private val usageTracker = ForegroundUsageTracker(
+        settlePackageName = serviceContext.packageName,
+        settleMainClassName = MainActivity::class.java.name
+    )
     private var lastActivityLaunchElapsedMs: Long = 0L
+    private var autoLaunchRetryCount: Int = 0
+    private var lastBlockedTargetKey: String? = null
 
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -128,9 +152,18 @@ class UsageStatsFocusGuard(
                 stop()
                 return
             }
-            if (isScreenInteractive) {
-                evaluateForeground(customReasonForUnknown = null)
-                mainHandler.postDelayed(this, POLL_INTERVAL_MS)
+            val interactiveNow = powerManager?.isInteractive ?: isScreenInteractive
+            isScreenInteractive = interactiveNow
+            if (interactiveNow) {
+                try {
+                    evaluateForeground(customReasonForUnknown = null)
+                } catch (_: Throwable) {
+                    // 防止偶发系统异常中断轮询循环
+                } finally {
+                    if (running && isScreenInteractive) {
+                        mainHandler.postDelayed(this, POLL_INTERVAL_MS)
+                    }
+                }
             }
         }
     }
@@ -224,11 +257,9 @@ class UsageStatsFocusGuard(
         )
 
         val nowWall = System.currentTimeMillis()
-        lastEventCursorWallMs = nowWall - INITIAL_LOOKBACK_MS
-        if (MainActivity.isInForeground) {
-            lastForegroundPackage = serviceContext.packageName
-            lastForegroundClass = MainActivity::class.java.name
-        }
+        autoLaunchRetryCount = 0
+        lastBlockedTargetKey = null
+        usageTracker.reset(nowWallMs = nowWall, settleInForeground = MainActivity.isInForeground)
 
         if (isScreenInteractive) {
             scheduleNextPoll(delayMs = 120L)
@@ -284,8 +315,9 @@ class UsageStatsFocusGuard(
         if (MainActivity.isInForeground) {
             requireReturnToMainAfterUnlock = false
             pendingReturnAfterUnlock = false
-            lastForegroundPackage = serviceContext.packageName
-            lastForegroundClass = MainActivity::class.java.name
+            autoLaunchRetryCount = 0
+            lastBlockedTargetKey = null
+            usageTracker.onSettleResumed(System.currentTimeMillis())
             hideShieldOnMainThread()
             return
         }
@@ -295,38 +327,63 @@ class UsageStatsFocusGuard(
                 blockedPackage = null,
                 reasonText = "解锁已回到专注倒计时",
                 forceShowShield = true,
-                allowAutoStartActivity = !(shieldOverlay?.isShowing ?: false)
+                allowAutoStartActivity = shouldAttemptAutoLaunch(targetKey = "unlock")
             )
             return
         }
 
-        // 先消费增量 UsageEvents 刷新最新前台 (packageName, className)
+        // 先消费增量 UsageEvents 刷新最新前台 (packageName, className) 与退出状态
         consumeRecentUsageEvents()
 
-        val pkg = lastForegroundPackage
-        val cls = lastForegroundClass
+        val pkg = usageTracker.currentPackage
+        val cls = usageTracker.currentClass
         if (pkg.isNullOrBlank()) return
 
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val inLaunchGrace = (nowElapsed - lastWhitelistLaunchElapsedMs) < WHITELIST_LAUNCH_GRACE_MS
+
         // 如果系统尚未上报离开 Settle 的事件但 MainActivity 已经不在前台（例如按 Home 回桌面瞬间），
-        // 仅在 customReasonForUnknown 非空（onPause 触发）时直接兜底拉回
+        // 在 onPause 触发、或 Settle 已收到 PAUSED/STOPPED 且不在白名单启动宽限期时兜底拉回
         if (pkg == serviceContext.packageName) {
             if (customReasonForUnknown != null) {
                 enforceReturnToSettle(
                     blockedPackage = null,
                     reasonText = customReasonForUnknown,
                     forceShowShield = true,
-                    allowAutoStartActivity = true
+                    allowAutoStartActivity = shouldAttemptAutoLaunch(targetKey = "settle-paused")
+                )
+            } else if (!inLaunchGrace && usageTracker.hasCurrentForegroundExited(nowElapsed)) {
+                enforceReturnToSettle(
+                    blockedPackage = null,
+                    reasonText = "专注进行中 · 已自动返回倒计时界面",
+                    forceShowShield = true,
+                    allowAutoStartActivity = shouldAttemptAutoLaunch(targetKey = "settle-exited")
                 )
             }
             return
         }
 
+        // 白名单/其他应用已收到 PAUSED/STOPPED 且超过过渡宽限期，仍无新的合法前台应用接管
+        // （常见于退出白名单应用回到桌面/多任务时，国产 ROM/手势导航未上报 Launcher 的 ACTIVITY_RESUMED）
+        if (usageTracker.hasCurrentForegroundExited(nowElapsed)) {
+            if (!inLaunchGrace) {
+                enforceReturnToSettle(
+                    blockedPackage = null,
+                    reasonText = customReasonForUnknown ?: "专注进行中 · 已自动返回倒计时界面",
+                    forceShowShield = true,
+                    allowAutoStartActivity = shouldAttemptAutoLaunch(targetKey = "exited:$pkg")
+                )
+                return
+            }
+        }
+
         val policy = app.whitelistPolicy
-        val nowElapsed = SystemClock.elapsedRealtime()
 
         // 微信 / QQ 音视频通话界面 → 刷新豁免期并隐藏护盾
         if (policy.isMessagingVoipWindow(pkg, cls)) {
             lastVoipActiveElapsedMs = nowElapsed
+            autoLaunchRetryCount = 0
+            lastBlockedTargetKey = null
             hideShieldOnMainThread()
             return
         }
@@ -360,13 +417,31 @@ class UsageStatsFocusGuard(
                 blockedPackage = blockedPkg,
                 reasonText = reason,
                 forceShowShield = true,
-                allowAutoStartActivity = !(shieldOverlay?.isShowing ?: false)
+                allowAutoStartActivity = shouldAttemptAutoLaunch(targetKey = "blocked:$pkg:${cls.orEmpty()}")
             )
         } else {
             if (pkg in whitelist || pkg.contains("incall") || pkg.contains("telecom") || pkg.contains("dialer")) {
+                autoLaunchRetryCount = 0
+                lastBlockedTargetKey = null
                 hideShieldOnMainThread()
             }
         }
+    }
+
+    private fun shouldAttemptAutoLaunch(targetKey: String): Boolean {
+        val shieldShowing = shieldOverlay?.isShowing ?: false
+        if (targetKey != lastBlockedTargetKey) {
+            lastBlockedTargetKey = targetKey
+            autoLaunchRetryCount = 0
+        }
+        if (!shieldShowing) {
+            return true
+        }
+        if (autoLaunchRetryCount >= MAX_AUTO_LAUNCH_RETRIES) {
+            return false
+        }
+        val elapsedSinceLastLaunch = SystemClock.elapsedRealtime() - lastActivityLaunchElapsedMs
+        return elapsedSinceLastLaunch >= SHIELD_RETRY_LAUNCH_INTERVAL_MS
     }
 
     private fun consumeRecentUsageEvents() {
@@ -374,42 +449,51 @@ class UsageStatsFocusGuard(
         if (!PermissionAndOemHelper.isUsageStatsGranted(serviceContext)) return
 
         val nowWall = System.currentTimeMillis()
-        val queryStart = if (lastEventCursorWallMs <= 0L) {
-            nowWall - INITIAL_LOOKBACK_MS
-        } else {
-            (lastEventCursorWallMs - INCREMENTAL_OVERLAP_MS).coerceAtLeast(nowWall - INITIAL_LOOKBACK_MS)
-        }
-        if (queryStart >= nowWall) return
+        val queryStart = usageTracker.computeQueryStartWallMs(nowWall) ?: return
 
         val events = runCatching { usm.queryEvents(queryStart, nowWall) }.getOrNull() ?: return
-        var latestTs = lastEventCursorWallMs
+        val batch = ArrayList<ForegroundUsageTracker.TrackedEvent>(16)
 
         while (events.hasNextEvent()) {
             events.getNextEvent(reusableEvent)
-            val ts = reusableEvent.timeStamp
-            if (ts < lastEventCursorWallMs) continue
-
-            val eventType = reusableEvent.eventType
-            val isResumed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                eventType == UsageEvents.Event.ACTIVITY_RESUMED
-            } else {
-                @Suppress("DEPRECATION")
-                eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
-            }
-
-            if (isResumed) {
-                val pkg = reusableEvent.packageName
-                if (!pkg.isNullOrBlank()) {
-                    lastForegroundPackage = pkg
-                    lastForegroundClass = reusableEvent.className
-                    if (ts > latestTs) {
-                        latestTs = ts
-                    }
-                }
-            }
+            val kind = mapEventKind(reusableEvent.eventType) ?: continue
+            val pkg = reusableEvent.packageName ?: continue
+            if (pkg.isBlank()) continue
+            batch.add(
+                ForegroundUsageTracker.TrackedEvent(
+                    packageName = pkg,
+                    className = reusableEvent.className,
+                    kind = kind,
+                    timeStampWallMs = reusableEvent.timeStamp
+                )
+            )
         }
 
-        lastEventCursorWallMs = if (latestTs > 0L) latestTs else nowWall
+        if (batch.isNotEmpty()) {
+            usageTracker.consumeEvents(
+                events = batch,
+                nowWallMs = nowWall,
+                nowElapsedMs = SystemClock.elapsedRealtime()
+            )
+        }
+    }
+
+    private fun mapEventKind(eventType: Int): ForegroundUsageTracker.EventKind? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            when (eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> ForegroundUsageTracker.EventKind.RESUMED
+                UsageEvents.Event.ACTIVITY_PAUSED -> ForegroundUsageTracker.EventKind.PAUSED
+                UsageEvents.Event.ACTIVITY_STOPPED -> ForegroundUsageTracker.EventKind.STOPPED
+                else -> null
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            when (eventType) {
+                UsageEvents.Event.MOVE_TO_FOREGROUND -> ForegroundUsageTracker.EventKind.RESUMED
+                UsageEvents.Event.MOVE_TO_BACKGROUND -> ForegroundUsageTracker.EventKind.PAUSED
+                else -> null
+            }
+        }
     }
 
     private fun enforceReturnToSettle(
@@ -438,6 +522,7 @@ class UsageStatsFocusGuard(
         val nowElapsed = SystemClock.elapsedRealtime()
         if (allowAutoStartActivity && (nowElapsed - lastActivityLaunchElapsedMs) >= REDIRECT_DEBOUNCE_MS) {
             lastActivityLaunchElapsedMs = nowElapsed
+            autoLaunchRetryCount += 1
             launchSettleMainActivity(blockedLabel = lastBlockedAppLabel)
         }
     }

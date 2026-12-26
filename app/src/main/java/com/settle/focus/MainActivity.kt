@@ -76,6 +76,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isInForeground = true
+        (application as? SettleApplication)?.sessionManager?.ensureForegroundGuardRunningIfActive()
         UsageStatsFocusGuard.onSettleMainResumed()
         FocusAccessibilityService.onSettleMainResumed()
         viewModel.onForegroundResumed()

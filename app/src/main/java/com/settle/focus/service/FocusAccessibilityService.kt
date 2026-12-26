@@ -562,8 +562,10 @@ class FocusAccessibilityService : AccessibilityService() {
         }
 
         if (forceShowShield) {
-            // UsageStats 主引擎活跃时由其统一管理单层全屏护盾，避免双浮层叠加
-            if (!UsageStatsFocusGuard.isGuardRunning) {
+            // UsageStats 主引擎活跃时通知其同步弹出单层护盾与拉回，避免双浮层叠加也避免漏拦
+            if (UsageStatsFocusGuard.isGuardRunning) {
+                UsageStatsFocusGuard.onExternalBlockDetected(blockedPackage, reasonText)
+            } else {
                 showShieldOnMainThread(remainingMs, reasonText)
             }
         }
